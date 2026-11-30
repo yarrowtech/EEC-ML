@@ -792,7 +792,7 @@ router.get('/groups', adminAuth, async (req, res) => {
 });
 
 // GET /groups/student-schedule — exam schedule visible for the logged-in student
-router.get('/groups/student-schedule', authStudent, async (req, res) => {
+router.get('/groups/student-schedule', authStudent, parentScheduleCache.cache, async (req, res) => {
   try {
     const schoolId = req.schoolId || req.user?.schoolId || null;
     if (!schoolId) return res.status(400).json({ error: 'schoolId is required' });

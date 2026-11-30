@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
@@ -6,9 +6,9 @@ import {
   MessageCircle, Mail, Phone, Copy, File, FileText, FileSpreadsheet,
   Image as ImageIcon, Paperclip, Megaphone, Clock, ArrowRight, ArrowLeft,
   ChevronRight, ChevronLeft, LayoutGrid, List as ListIcon, Hash, Tag, Flag,
-  Users, RefreshCw, Info,
+  Users, RefreshCw, Info, BookOpen, CalendarDays, Trophy, IndianRupee, Bus,
 } from 'lucide-react';
-import { fetchCachedJson } from '../utils/studentApiCache';
+import { fetchCachedJson, peekCachedJson } from '../utils/studentApiCache';
 import { useStudentDashboard } from './StudentDashboardContext';
 import { generateExamSchedulePdf } from '../utils/examRoutinePdf';
 import ExamRoutineTable from './ExamRoutineTable';
@@ -84,7 +84,31 @@ const getFileIcon = (kind) => {
   return File;
 };
 
-const NOTICE_PAGE_SIZE = 5;
+const NOTICE_PAGE_SIZE = 6;
+
+// Notice-board look: tabs, icon tiles and category pills
+const NB_TABS = [
+  { key: 'all', label: 'All Notices', icon: LayoutGrid },
+  { key: 'academic', label: 'Academic', icon: BookOpen },
+  { key: 'exam', label: 'Exams', icon: FileText },
+  { key: 'events', label: 'Events', icon: Calendar },
+  { key: 'general', label: 'General', icon: Info },
+];
+const NB_STYLE = {
+  academic:  { label: 'Academic',  icon: BookOpen,      tile: 'bg-sky-100 text-sky-600',         pill: 'bg-sky-100 text-sky-700',         solid: 'bg-sky-500' },
+  exam:      { label: 'Exams',     icon: CalendarDays,  tile: 'bg-rose-100 text-rose-500',       pill: 'bg-rose-100 text-rose-600',       solid: 'bg-rose-500' },
+  events:    { label: 'Events',    icon: Trophy,        tile: 'bg-emerald-100 text-emerald-600', pill: 'bg-emerald-100 text-emerald-700', solid: 'bg-emerald-500' },
+  fee:       { label: 'Fee',       icon: IndianRupee,   tile: 'bg-violet-100 text-violet-600',   pill: 'bg-violet-100 text-violet-700',   solid: 'bg-violet-500' },
+  transport: { label: 'Transport', icon: Bus,           tile: 'bg-amber-100 text-amber-600',     pill: 'bg-amber-100 text-amber-700',     solid: 'bg-amber-500' },
+  general:   { label: 'General',   icon: Info,          tile: 'bg-slate-100 text-slate-600',     pill: 'bg-slate-100 text-slate-700',     solid: 'bg-slate-500' },
+};
+const nbStyle = (key) => NB_STYLE[key] || NB_STYLE.general;
+// Pinned cards cycle soft pink / lavender / amber like the design
+const PINNED_CARD_TONES = [
+  'from-white to-rose-50 border-rose-200',
+  'from-white to-violet-50 border-violet-200',
+  'from-white to-amber-50 border-amber-300',
+];
 
 /* ─── Skeleton ─── */
 const SkeletonCard = () => (
@@ -396,26 +420,45 @@ const NoticeBoard = () => {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearchBar, setShowSearchBar] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const filterRef = useRef(null);
+  useEffect(() => {
+    if (!filterOpen) return undefined;
+    const onDown = (e) => { if (filterRef.current && !filterRef.current.contains(e.target)) setFilterOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setFilterOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [filterOpen]);
   const [activeCategory, setActiveCategory] = useState('all');
   const [sortBy, setSortBy] = useState('newest');
   const [showAllPinned, setShowAllPinned] = useState(false);
   const [listLayout, setListLayout] = useState('list');
   const [currentPage, setCurrentPage] = useState(1);
-  const [notices, setNotices] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [notices, setNotices] = useState(() => {
+    const cached = peekCachedJson(`${API_BASE}/api/notifications/user?kind=notice`)?.data;
+    return Array.isArray(cached) ? cached.filter((notice) => !shouldHideNoticeFromNoticeboard(notice)) : [];
+  });
+  const [loading, setLoading] = useState(() => !Array.isArray(peekCachedJson(`${API_BASE}/api/notifications/user?kind=notice`)?.data));
   const [error, setError] = useState(null);
   const [lastUpdated, setLastUpdated] = useState(null);
   const [classTeacher, setClassTeacher] = useState(null);
   const [teacherLoading, setTeacherLoading] = useState(false);
   const [selectedNoticeId, setSelectedNoticeId] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [examGroups, setExamGroups] = useState([]);
+  const [examGroups, setExamGroups] = useState(() => {
+    const cached = peekCachedJson(`${API_BASE}/api/exam/groups/student-schedule`)?.data;
+    return Array.isArray(cached) ? cached : [];
+  });
   const [downloadingExamId, setDownloadingExamId] = useState('');
 
   const loadNoticeBoardData = useCallback(async ({ forceRefresh = false } = {}) => {
       try {
+        const saved = peekCachedJson(NOTICEBOARD_NOTICES_ENDPOINT);
         if (forceRefresh) setRefreshing(true);
-        else setLoading(true);
+        else if (!saved) setLoading(true);
+        // a stale saved copy is shown instantly, then replaced with fresh data
+        const refreshStale = forceRefresh || Boolean(saved?.stale);
         setError(null);
         const token = localStorage.getItem('token');
         const userType = localStorage.getItem('userType');
@@ -427,7 +470,7 @@ const NoticeBoard = () => {
 
         const { data } = await fetchCachedJson(NOTICEBOARD_NOTICES_ENDPOINT, {
           ttlMs: NOTICEBOARD_NOTICES_CACHE_TTL_MS,
-          forceRefresh,
+          forceRefresh: refreshStale,
           fetchOptions: {
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           },
@@ -437,27 +480,20 @@ const NoticeBoard = () => {
         setLastUpdated(new Date());
 
         setTeacherLoading(true);
-        const { data: teacherData } = await fetchCachedJson(NOTICEBOARD_CLASS_TEACHER_ENDPOINT, {
-          ttlMs: NOTICEBOARD_CLASS_TEACHER_CACHE_TTL_MS,
-          forceRefresh,
-          fetchOptions: {
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-          },
-        });
-        setClassTeacher(teacherData?.teacher || null);
-
-        if (incomingNotices.some((notice) => isExamNotice(notice))) {
-          const { data: examData } = await fetchCachedJson(NOTICEBOARD_EXAM_GROUPS_ENDPOINT, {
-            ttlMs: NOTICEBOARD_EXAM_GROUPS_CACHE_TTL_MS,
-            forceRefresh,
-            fetchOptions: {
-              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            },
-          });
-          setExamGroups(Array.isArray(examData) ? examData : []);
-        } else {
-          setExamGroups([]);
-        }
+        const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+        const needsExams = incomingNotices.some((notice) => isExamNotice(notice));
+        const [teacherRes, examRes] = await Promise.all([
+          fetchCachedJson(NOTICEBOARD_CLASS_TEACHER_ENDPOINT, {
+            ttlMs: NOTICEBOARD_CLASS_TEACHER_CACHE_TTL_MS, forceRefresh, fetchOptions: { headers },
+          }).catch(() => ({ data: null })),
+          needsExams
+            ? fetchCachedJson(NOTICEBOARD_EXAM_GROUPS_ENDPOINT, {
+              ttlMs: NOTICEBOARD_EXAM_GROUPS_CACHE_TTL_MS, forceRefresh, fetchOptions: { headers },
+            }).catch(() => ({ data: [] }))
+            : Promise.resolve({ data: [] }),
+        ]);
+        setClassTeacher(teacherRes?.data?.teacher || null);
+        setExamGroups(Array.isArray(examRes?.data) ? examRes.data : []);
       } catch (err) {
         console.error('Failed to fetch notices:', err);
         setError(err.message);
@@ -610,8 +646,8 @@ const NoticeBoard = () => {
   // ─── NEW UI ──────────────────────────────────────────────────────────────
 
   return (
-    <div className="min-h-screen bg-white p-4 md:p-6 flex justify-center">
-      <div className="w-full max-w-4xl">
+    <main className="m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-[#f8f9fd] text-slate-900 shadow-sm sm:rounded-3xl">
+      <div className="min-h-0 w-full flex-1 overflow-y-auto overscroll-contain p-4 custom-scrollbar sm:px-5">
         {selectedNotice ? (
           <NoticeDetailsView
             notice={selectedNotice}
@@ -629,144 +665,93 @@ const NoticeBoard = () => {
             onShare={handleShare}
           />
         ) : (
-          <div className="space-y-6">
-            {/* ─── Floating Card ─── */}
-            <div className="bg-white rounded-3xl border border-slate-200 shadow-lg hover:shadow-xl transition-shadow duration-300 p-6 md:p-8 animate-float">
-              {/* Header */}
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div className="flex items-start gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-indigo-50 flex items-center justify-center shrink-0">
-                    <Megaphone className="h-6 w-6 text-indigo-600" />
-                  </div>
-                  <div>
-                    <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Notice Board</h1>
-                    <p className="text-sm text-slate-400 mt-0.5">Stay updated with all important announcements and notices.</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm text-slate-500 bg-slate-50 px-3 py-1.5 rounded-full border border-slate-200">
-                    <User className="h-4 w-4 text-indigo-400" />
-                    {teacherLoading ? 'Loading…' : classTeacher ? `Class Teacher: ${classTeacher.name}` : 'No teacher assigned'}
-                  </span>
-                  {lastUpdated && !loading && (
-                    <span className="text-xs text-slate-400 whitespace-nowrap">
-                      <Clock className="inline h-3 w-3 mr-1" />
-                      {lastUpdated.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
-                    </span>
-                  )}
-                </div>
+          <div className="space-y-4">
+            {/* ─── Header ─── */}
+            <div className="flex flex-wrap items-center gap-3">
+              <Megaphone className="h-7 w-7 shrink-0 -rotate-12 fill-violet-500 text-violet-600" />
+              <div className="min-w-0 flex-1">
+                <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">Notice Board</h1>
+                <p className="text-xs text-slate-500">Stay updated with the latest announcements, important notices, events and more.</p>
               </div>
-
-              {/* Error */}
-              {error && (
-                <div className="mt-4 flex items-center gap-2 bg-red-50 border border-red-200 text-red-600 text-sm rounded-xl px-4 py-3">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  {error}
-                </div>
-              )}
-
-              {/* Filters & Sort */}
-              <div className="mt-6 flex flex-wrap items-center justify-between gap-4 border-t border-slate-100 pt-4">
-                <div className="flex flex-wrap gap-2">
-                  {['all', 'general', 'academic', 'exam'].map((key) => {
-                    const label = key === 'all' ? 'All' : CATEGORY_META[key]?.label || key;
-                    const isActive = activeCategory === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        onClick={() => setActiveCategory(key)}
-                        className={`px-4 py-1.5 text-sm font-semibold rounded-full border transition ${
-                          isActive
-                            ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
-                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                        }`}
-                      >
-                        {label}
-                        <span className={`ml-1.5 px-1.5 py-0.5 text-xs rounded-full ${
-                          isActive ? 'bg-indigo-200 text-indigo-800' : 'bg-slate-100 text-slate-500'
-                        }`}>
-                          {categoryCounts[key] || 0}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value)}
-                    className="appearance-none pl-3 pr-8 py-1.5 text-sm border border-slate-200 rounded-full bg-white text-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400 transition"
-                  >
-                    <option value="newest">Newest First</option>
-                    <option value="oldest">Oldest First</option>
-                    <option value="priority">Priority</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => setShowSearchBar(!showSearchBar)}
-                    className="p-2 rounded-full border border-slate-200 text-slate-400 hover:bg-slate-50 transition"
-                  >
-                    <Search className="h-4 w-4" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => loadNoticeBoardData({ forceRefresh: true })}
-                    disabled={refreshing || loading}
-                    className="p-2 rounded-full border border-slate-200 text-slate-400 hover:bg-slate-50 disabled:opacity-50 transition"
-                  >
-                    <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-                  </button>
-                </div>
+              <div ref={filterRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setFilterOpen((v) => !v)}
+                  aria-haspopup="menu"
+                  aria-expanded={filterOpen}
+                  aria-label="Filter notices"
+                  title="Filter"
+                  className={`relative grid h-9 w-9 place-items-center rounded-full border shadow-sm transition ${filterOpen || activeCategory !== 'all' ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'}`}
+                >
+                  <Filter className="h-4 w-4" />
+                  {activeCategory !== 'all' && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-violet-600" />}
+                </button>
+                {filterOpen && (
+                  <div role="menu" aria-label="Notice categories" className="absolute right-0 top-full z-30 mt-2 w-48 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                    {NB_TABS.map(({ key, label, icon: TabIcon }) => {
+                      const isActive = activeCategory === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isActive}
+                          onClick={() => { setActiveCategory(key); setFilterOpen(false); }}
+                          className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold transition ${isActive ? 'bg-violet-700 text-white' : 'text-slate-700 hover:bg-violet-50'}`}
+                        >
+                          <TabIcon className="h-3.5 w-3.5" />
+                          <span className="flex-1">{label}</span>
+                          <span className={`rounded-full px-1.5 text-[10px] ${isActive ? 'bg-white/25' : 'bg-slate-100 text-slate-500'}`}>{categoryCounts[key] || 0}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
-
-              {/* Search bar */}
-              {showSearchBar && (
-                <div className="relative mt-4">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400 pointer-events-none" />
-                  <input
-                    type="text"
-                    autoFocus
-                    placeholder="Search notices…"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-200 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-400 transition"
-                  />
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => loadNoticeBoardData({ forceRefresh: true })}
+                disabled={refreshing || loading}
+                aria-label="Refresh notices"
+                title="Refresh"
+                className="grid h-9 w-9 place-items-center rounded-full border border-slate-200 bg-white text-slate-500 shadow-sm hover:bg-slate-50 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+              </button>
             </div>
 
-            {/* ─── Loading / Content ─── */}
+            {error && (
+              <div className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-600">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                {error}
+              </div>
+            )}
+
             {loading ? (
               <div className="space-y-3">
                 <SkeletonCard /><SkeletonCard /><SkeletonCard />
               </div>
             ) : (
               <>
-                {/* Pinned Notices */}
+                {/* ─── Pinned Notices ─── */}
                 {pinnedNotices.length > 0 && (
-                  <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
-                    <div className="flex items-center justify-between mb-4">
-                      <div className="flex items-center gap-2">
-                        <Pin className="h-4 w-4 text-indigo-500" />
-                        <h2 className="text-sm font-semibold text-slate-900">Pinned Notices</h2>
-                      </div>
+                  <section className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-sm sm:p-4">
+                    <div className="mb-3 flex flex-wrap items-center gap-2">
+                      <Pin className="h-5 w-5 rotate-45 fill-red-500 text-red-500" />
+                      <h2 className="text-sm font-bold text-slate-900 sm:text-base">Pinned Notices</h2>
+                      <span className="animate-pulse rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-semibold text-white">Important</span>
+                      <span className="ml-auto hidden text-xs font-medium text-violet-700 md:inline">These are important notices. Don&apos;t miss them!</span>
                       {noticesWithMeta.filter((n) => isPinnedNotice(n)).length > 3 && (
-                        <button
-                          type="button"
-                          onClick={() => setShowAllPinned(!showAllPinned)}
-                          className="text-xs font-semibold text-indigo-600 hover:text-indigo-700"
-                        >
-                          {showAllPinned ? 'Show Less' : 'View All Pinned'}
+                        <button type="button" onClick={() => setShowAllPinned(!showAllPinned)} className="text-xs font-semibold text-violet-700 hover:underline md:ml-3">
+                          {showAllPinned ? 'Show less' : 'View all'}
                         </button>
                       )}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                      {pinnedNotices.map((notice) => {
-                        const meta = CATEGORY_META[notice._displayCategory];
-                        const Icon = meta.icon;
-                        const creator = getCreator(notice);
-                        const fresh = isNewNotice(notice);
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {pinnedNotices.map((notice, i) => {
+                        const st = nbStyle(notice._displayCategory);
+                        const Icon = st.icon;
+                        const card = PINNED_CARD_TONES[i % PINNED_CARD_TONES.length];
                         return (
                           <div
                             key={resolveId(notice)}
@@ -774,70 +759,54 @@ const NoticeBoard = () => {
                             tabIndex={0}
                             onClick={() => setSelectedNoticeId(resolveId(notice))}
                             onKeyDown={(e) => { if (e.key === 'Enter') setSelectedNoticeId(resolveId(notice)); }}
-                            className="rounded-2xl border border-slate-200 bg-white p-4 hover:shadow-md transition cursor-pointer"
+                            className={`relative cursor-pointer rounded-2xl border bg-linear-to-br px-3.5 pb-3.5 pt-7 shadow-sm transition hover:shadow-md ${card}`}
                           >
-                            <div className="flex items-center justify-between mb-3">
-                              <div className="flex items-center gap-2">
-                                <span className={`w-8 h-8 rounded-lg flex items-center justify-center ${meta.iconBg}`}>
-                                  <Icon className={`h-4 w-4 ${meta.iconColor}`} />
-                                </span>
-                                <span className={`text-xs font-semibold ${meta.text}`}>{meta.label}</span>
-                              </div>
-                              <span className="text-[10px] font-bold tracking-wide text-white bg-indigo-600 rounded-full px-2 py-0.5">
-                                PINNED
+                            <span className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-red-500 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                              <Pin className="h-2.5 w-2.5 fill-white" /> Pinned
+                            </span>
+                            <div className="flex items-center gap-3">
+                              <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white ${st.solid}`}>
+                                <Icon className="h-4.5 w-4.5" />
                               </span>
-                            </div>
-                            <div className="flex items-start justify-between gap-2">
-                              <h3 className="text-sm font-semibold text-slate-900 leading-snug">{notice.title}</h3>
-                              <ChevronRight className="h-4 w-4 text-slate-300 shrink-0 mt-0.5" />
-                            </div>
-                            <p className="mt-1 text-xs text-slate-500 line-clamp-2 leading-relaxed">{notice.message}</p>
-                            <div className="mt-3 flex items-center justify-between text-[11px] text-slate-400">
-                              <div className="flex items-center gap-3">
-                                <span className="flex items-center gap-1">
-                                  <Calendar className="h-3 w-3" />
-                                  {formatNoticeDate(resolveDate(notice))}
-                                </span>
-                                <span className="flex items-center gap-1">
-                                  <User className="h-3 w-3" />
-                                  {creator}
-                                </span>
+                              <div className="flex min-w-0 flex-1 items-center gap-2">
+                                <h3 className="line-clamp-2 min-w-0 flex-1 text-[13px] font-bold leading-snug text-slate-900">{notice.title}</h3>
+                                <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
                               </div>
-                              {fresh && (
-                                <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.badge}`}>New</span>
-                              )}
                             </div>
                           </div>
                         );
                       })}
                     </div>
-                  </div>
+                  </section>
                 )}
 
-                {/* All Notices List */}
-                <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-                  <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-                    <h2 className="text-base font-semibold text-slate-900">All Notices</h2>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs text-slate-400">{sortedNotices.length} items</span>
-                    </div>
+                {/* ─── All Notices ─── */}
+                <section className="space-y-2.5">
+                  <div className="flex items-center gap-2">
+                    <FileText className="h-5 w-5 text-slate-500" />
+                    <h2 className="text-sm font-bold text-slate-900 sm:text-base">{activeCategory === 'all' ? 'All Notices' : (NB_TABS.find((t) => t.key === activeCategory)?.label || 'Notices')}</h2>
+                    <span className="text-xs text-slate-400">({sortedNotices.length})</span>
+                    <label className="ml-auto flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-700 shadow-sm">
+                      <span className="text-slate-500">Sort by:</span>
+                      <select value={sortBy} onChange={(e) => setSortBy(e.target.value)} className="bg-transparent font-medium focus:outline-none">
+                        <option value="newest">Latest</option>
+                        <option value="oldest">Oldest</option>
+                        <option value="priority">Priority</option>
+                      </select>
+                    </label>
                   </div>
 
                   {sortedNotices.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-20 gap-3">
-                      <div className="w-14 h-14 rounded-2xl bg-indigo-50 flex items-center justify-center">
-                        <Bell className="h-7 w-7 text-indigo-200" />
-                      </div>
-                      <p className="text-sm font-medium text-slate-400">No notices found</p>
-                      <p className="text-xs text-slate-300">Try adjusting your search or filter criteria</p>
+                    <div className="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-slate-300 bg-white py-14">
+                      <Bell className="h-7 w-7 text-violet-200" />
+                      <p className="text-sm font-medium text-slate-500">No notices found</p>
+                      <p className="text-xs text-slate-400">Try adjusting your search or filter.</p>
                     </div>
                   ) : (
-                    <div className="divide-y divide-slate-100">
+                    <div className="space-y-2">
                       {paginatedNotices.map((notice) => {
-                        const meta = CATEGORY_META[notice._displayCategory];
-                        const Icon = meta.icon;
-                        const creator = getCreator(notice);
-                        const fresh = isNewNotice(notice);
+                        const st = nbStyle(notice._displayCategory);
+                        const Icon = st.icon;
                         return (
                           <div
                             key={resolveId(notice)}
@@ -845,77 +814,55 @@ const NoticeBoard = () => {
                             tabIndex={0}
                             onClick={() => setSelectedNoticeId(resolveId(notice))}
                             onKeyDown={(e) => { if (e.key === 'Enter') setSelectedNoticeId(resolveId(notice)); }}
-                            className="flex items-center gap-4 px-5 py-4 hover:bg-slate-50/80 transition-colors cursor-pointer"
+                            className="flex cursor-pointer items-center gap-3 rounded-2xl border border-slate-200/80 bg-white px-3 py-3 shadow-sm transition hover:shadow-md sm:gap-4 sm:px-4"
                           >
-                            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${meta.iconBg}`}>
-                              <Icon className={`h-5 w-5 ${meta.iconColor}`} />
+                            <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white ${st.solid}`}>
+                              <Icon className="h-4.5 w-4.5" />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <p className="min-w-0 truncate text-[13px] font-bold text-slate-900 sm:text-sm">{notice.title || 'Untitled Notice'}</p>
+                                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold text-white ${st.solid}`}>{st.label}</span>
+                              </div>
+                              <p className="mt-1 flex items-center gap-1 text-xs text-slate-500 md:hidden">
+                                <Calendar className="h-3.5 w-3.5" />{formatNoticeDate(resolveDate(notice))}
+                              </p>
                             </div>
-                            <div className="flex-1 min-w-0">
-                              <p className={`text-xs font-semibold ${meta.text}`}>{meta.label}</p>
-                              <p className="text-sm font-semibold text-slate-900 truncate">{notice.title || 'Untitled Notice'}</p>
-                              <p className="text-xs text-slate-500 truncate">{notice.message}</p>
-                            </div>
-                            <div className="hidden md:flex items-center gap-4 text-xs text-slate-400 shrink-0">
-                              <span className="flex items-center gap-1">
-                                <Calendar className="h-3.5 w-3.5" />
-                                {formatNoticeDate(resolveDate(notice))}
-                              </span>
-                              <span className="flex items-center gap-1">
-                                <User className="h-3.5 w-3.5" />
-                                {creator}
-                              </span>
-                            </div>
-                            {fresh && (
-                              <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.badge}`}>New</span>
-                            )}
-                            <ChevronRight className="h-4 w-4 text-slate-300 shrink-0" />
+                            <span className="hidden shrink-0 items-center gap-1.5 text-xs text-slate-600 md:flex">
+                              <Calendar className="h-4 w-4 text-slate-500" />{formatNoticeDate(resolveDate(notice))}
+                            </span>
+                            <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
                           </div>
                         );
                       })}
                     </div>
                   )}
 
-                  {sortedNotices.length > 0 && (
-                    <div className="flex items-center justify-center gap-1.5 px-5 py-4 border-t border-slate-100">
-                      <button
-                        type="button"
-                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                        disabled={currentPage === 1}
-                        className="p-2 rounded-lg border border-slate-200 text-slate-400 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition"
-                      >
+                  {totalPages > 1 && (
+                    <div className="flex items-center justify-center gap-1.5 pt-1">
+                      <button type="button" onClick={() => setCurrentPage((p) => Math.max(1, p - 1))} disabled={currentPage === 1} aria-label="Previous page"
+                        className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 hover:bg-slate-50 disabled:opacity-40">
                         <ChevronLeft className="h-4 w-4" />
                       </button>
                       {Array.from({ length: totalPages }, (_, i) => i + 1).map((page) => (
-                        <button
-                          key={page}
-                          type="button"
-                          onClick={() => setCurrentPage(page)}
-                          className={`min-w-9 h-9 rounded-lg text-sm font-semibold transition ${
-                            page === currentPage
-                              ? 'bg-indigo-600 text-white shadow-sm'
-                              : 'text-slate-500 hover:bg-slate-50 border border-slate-200'
-                          }`}
-                        >
+                        <button key={page} type="button" onClick={() => setCurrentPage(page)}
+                          className={`h-9 min-w-9 rounded-lg text-sm font-semibold transition ${page === currentPage ? 'bg-violet-700 text-white shadow-sm' : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
                           {page}
                         </button>
                       ))}
-                      <button
-                        type="button"
-                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                        disabled={currentPage === totalPages}
-                        className="p-2 rounded-lg border border-slate-200 text-slate-400 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition"
-                      >
+                      <button type="button" onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))} disabled={currentPage === totalPages} aria-label="Next page"
+                        className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 hover:bg-slate-50 disabled:opacity-40">
                         <ChevronRight className="h-4 w-4" />
                       </button>
                     </div>
                   )}
-                </div>
+                </section>
               </>
             )}
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 };
 

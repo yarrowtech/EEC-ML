@@ -78,7 +78,8 @@ const createResponseCache = ({ ttlMs = 30 * 1000, maxEntries = 1000 } = {}) => {
 const parentAttendanceCache = createResponseCache({ ttlMs: 30 * 1000 });
 
 // Per-user notification/notice feed. Cleared by Notification model write hooks.
-const userNotificationsCache = createResponseCache({ ttlMs: 60 * 1000 });
+// Cleared on every Notification write (models/Notification.js), so a longer TTL is safe
+const userNotificationsCache = createResponseCache({ ttlMs: 5 * 60 * 1000 });
 
 // Parent fees screen (children + invoices/payments). Cleared by FeeInvoice and
 // FeePayment model write hooks, so payments made anywhere show up at once.
