@@ -174,7 +174,7 @@ const StudentNotificationCenter = () => {
   }, [filtered]);
 
   return (
-    <div className="min-h-screen bg-slate-50 p-4 pb-10 sm:p-6 space-y-5">
+    <div className="min-h-screen p-4 pb-10 sm:p-6 space-y-5">
       {/* Banner */}
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-purple-600 p-5 shadow-lg shadow-indigo-200/60 sm:p-6">
         <div className="pointer-events-none absolute -right-8 -top-8 h-36 w-36 rounded-full bg-white/10" />
