@@ -688,6 +688,10 @@ In the top bar, tap the profile photo and verify the dropdown contains **Child P
 2. Select **New Letter** and verify the drawer opens. Choose a child and submit a leave request.
 3. For a letter submitted by a child, approve or reject it from **Needs your approval** and verify the letter status updates.
 
+## Parent documents
+
+Open `/parents/documents` for a child with documents. Check that each category, including Medical and Transport, has circular icons and white text on its file count. Confirm only verified Identity documents show the green **Verified** badge.
+
 ## Parent child profile
 
 Open `/parents/profile` for a linked child with a saved admission number. Verify **Admission No.** matches the school record.

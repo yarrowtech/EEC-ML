@@ -32,9 +32,7 @@ const CATEGORIES = [
     tab: 'Identity',
     Icon: Contact,
     headBg: 'bg-rose-50/70',
-    iconBg: 'bg-rose-500 text-white',
-    badge: 'bg-rose-100/70 text-rose-700',
-    tabIcon: 'text-rose-500',
+    iconBg: 'bg-rose-700',
   },
   {
     key: 'academic',
@@ -43,9 +41,7 @@ const CATEGORIES = [
     tab: 'Academic',
     Icon: GraduationCap,
     headBg: 'bg-blue-50/70',
-    iconBg: 'bg-blue-100 text-blue-600',
-    badge: 'bg-blue-100/70 text-blue-700',
-    tabIcon: 'text-blue-600',
+    iconBg: 'bg-blue-700',
   },
   {
     key: 'medical',
@@ -54,9 +50,7 @@ const CATEGORIES = [
     tab: 'Medical',
     Icon: HeartPulse,
     headBg: 'bg-emerald-50/70',
-    iconBg: 'bg-emerald-100 text-emerald-600',
-    badge: 'bg-emerald-100/70 text-emerald-700',
-    tabIcon: 'text-emerald-600',
+    iconBg: 'bg-emerald-700',
   },
   {
     key: 'transport',
@@ -65,9 +59,7 @@ const CATEGORIES = [
     tab: 'Transport',
     Icon: Bus,
     headBg: 'bg-indigo-50/70',
-    iconBg: 'bg-indigo-100 text-indigo-600',
-    badge: 'bg-indigo-100/70 text-indigo-700',
-    tabIcon: 'text-indigo-600',
+    iconBg: 'bg-indigo-700',
   },
   {
     key: 'other',
@@ -76,9 +68,7 @@ const CATEGORIES = [
     tab: 'Other',
     Icon: Folder,
     headBg: 'bg-amber-50/70',
-    iconBg: 'bg-amber-100 text-amber-500',
-    badge: 'bg-amber-100/70 text-amber-700',
-    tabIcon: 'text-amber-500',
+    iconBg: 'bg-amber-700',
   },
 ];
 
@@ -107,22 +97,22 @@ const writeCache = (data) => {
 };
 /* ---------------------------- small parts ---------------------------- */
 
-const DocCard = ({ doc, onPreview }) => {
+const DocCard = ({ doc, onPreview, showVerification }) => {
   const kind = fileKind(doc);
   return (
     <div className="flex items-center gap-2.5 rounded-2xl border border-slate-100 bg-white p-2.5 shadow-[0_1px_4px_rgba(15,23,42,0.04)]">
       <FileBadge kind={kind} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-[13px] font-semibold text-slate-900" title={doc.name}>{doc.name}</p>
-        <p className="truncate text-xs text-slate-500">{kindLabel(kind)}</p>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          {doc.date && <span className="text-xs text-slate-500"><strong> Uploaded:</strong> {fmt(doc.date)}</span>}
-          {doc.verified && (
-            <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-600">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+          <p className="truncate text-xs text-slate-500">{kindLabel(kind)}</p>
+          {showVerification && doc.verified && (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-700 px-2 py-0.5 text-[10px] font-semibold text-white">
               <CheckCircle2 size={10} /> Verified
             </span>
           )}
         </div>
+        {doc.date && <p className="mt-0.5 text-xs text-slate-500"><strong>Uploaded:</strong> {fmt(doc.date)}</p>}
       </div>
       <div className="flex shrink-0 flex-col gap-1.5 sm:flex-row">
         <button
@@ -130,7 +120,7 @@ const DocCard = ({ doc, onPreview }) => {
           onClick={() => onPreview(doc)}
           title="Preview"
           aria-label={`Preview ${doc.name}`}
-          className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-200 text-violet-600 transition hover:bg-blue-50"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-violet-700 transition hover:text-violet-900"
         >
           <Eye size={16} />
         </button>
@@ -141,7 +131,7 @@ const DocCard = ({ doc, onPreview }) => {
           download
           title="Download"
           aria-label={`Download ${doc.name}`}
-          className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-violet-600 transition hover:bg-blue-50"
+          className="flex h-8 w-8 items-center justify-center rounded-full text-violet-700 transition hover:text-violet-900"
         >
           <Download size={16} />
         </a>
@@ -202,7 +192,7 @@ const ParentDocuments = () => {
     const exam = raw.exams.find((c) => String(c.studentId) === sid) || (raw.exams.length === 1 ? raw.exams[0] : null);
     (exam?.groups || []).forEach((g) => {
       const url = typeof g.routinePdf === 'string' ? g.routinePdf : g.routinePdf?.url || g.routinePdf?.secure_url;
-      if (url) out.academic.push({ key: `exam-${g._id}`, name: `${g.title || 'Exam'} Routine`, url, fileName: 'routine.pdf', date: g.updatedAt || g.createdAt, verified: true });
+      if (url) out.academic.push({ key: `exam-${g._id}`, name: `${g.title || 'Exam'} Routine`, url, fileName: 'routine.pdf', date: g.updatedAt || g.createdAt });
     });
     Object.values(out).forEach((list) => list.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)));
     return out;
@@ -216,7 +206,7 @@ const ParentDocuments = () => {
       {/* Header + child selector */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-rose-100/70 text-rose-500">
+          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-rose-700 text-white">
             <FileText size={22} />
           </span>
           <div className="min-w-0">
@@ -233,7 +223,7 @@ const ParentDocuments = () => {
           onClick={() => setTab('all')}
           className={`flex shrink-0 items-center gap-2 rounded-full border px-4 py-2 text-xs font-semibold transition ${tab === 'all' ? 'border-violet-600 bg-violet-600 text-white shadow-sm' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
         >
-          <LayoutGrid size={16} /> All Documents
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-violet-800 text-white"><LayoutGrid size={12} aria-hidden="true" /></span> All Documents
         </button>
         {CATEGORIES.map((c) => (
           <button
@@ -242,7 +232,7 @@ const ParentDocuments = () => {
             onClick={() => setTab(c.key)}
             className={`flex shrink-0 items-center gap-2 rounded-full border px-4 py-2 text-xs font-semibold transition ${tab === c.key ? 'border-violet-600 bg-violet-600 text-white shadow-sm' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`}
           >
-            <c.Icon size={16} className={tab === c.key ? 'text-white' : c.tabIcon} /> {c.tab}
+            <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-white ${c.iconBg}`}><c.Icon size={12} aria-hidden="true" /></span> {c.tab}
           </button>
         ))}
       </div>
@@ -265,23 +255,25 @@ const ParentDocuments = () => {
                   className={`flex w-full items-center gap-3 px-3 py-2 text-left ${c.headBg}`}
                   aria-expanded={isOpen}
                 >
-                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${c.iconBg}`}>
+                  <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white ${c.iconBg}`}>
                     <c.Icon size={17} />
                   </span>
                   <div className="min-w-0 flex-1">
                     <h2 className="text-sm font-bold text-[#10145c]">{c.title}</h2>
                     <p className="truncate text-[11px] text-slate-500">{c.subtitle}</p>
                   </div>
-                  <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${c.badge}`}>
+                  <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium text-white ${c.iconBg}`}>
                     {list.length} {list.length === 1 ? 'file' : 'files'}
                   </span>
-                  {isOpen ? <ChevronUp size={18} className="shrink-0 text-blue-600" /> : <ChevronDown size={18} className="shrink-0 text-blue-600" />}
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center text-slate-600">
+                    {isOpen ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+                  </span>
                 </button>
                 {isOpen && (
                   <div className="p-2.5">
                     {list.length ? (
                       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                        {list.map((d) => <DocCard key={d.key} doc={d} onPreview={setPreview} />)}
+                        {list.map((d) => <DocCard key={d.key} doc={d} onPreview={setPreview} showVerification={c.key === 'identity'} />)}
                       </div>
                     ) : (
                       <p className="px-2 py-1.5 text-xs text-slate-400">No {c.tab.toLowerCase()} documents uploaded yet.</p>
