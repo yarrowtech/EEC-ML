@@ -612,7 +612,7 @@ const ReadingSession = ({ material, token, onCancel }) => {
         {/* Controls: compact floating bar fixed to the bottom of the screen */}
         <div className="h-24" aria-hidden="true" />
         {typeof document !== 'undefined' && createPortal(
-          <div className="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-[55] flex justify-center px-3 md:bottom-[calc(1rem+env(safe-area-inset-bottom))]">
+          <div className="pointer-events-none fixed inset-x-0 bottom-[calc(4.5rem+env(safe-area-inset-bottom))] z-[55] flex justify-center px-3 sm:bottom-[calc(5rem+env(safe-area-inset-bottom))] lg:bottom-[calc(1rem+env(safe-area-inset-bottom))]">
           <div className="pointer-events-auto flex w-full max-w-3xl items-center gap-2 rounded-2xl border border-slate-100 bg-white px-2.5 py-2 shadow-[0_10px_30px_rgba(15,23,42,0.12)] sm:gap-3 sm:px-3">
           {/* Back */}
           <button

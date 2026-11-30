@@ -60,7 +60,7 @@ const MENU_ITEMS = [
     children: [
       { id: 'chat', name: 'Messages & Chat', icon: MessageCircle },
       { id: 'teacherfeedback', name: 'Teacher Feedback', icon: Star },
-      { id: 'meetings', name: 'Parent-Teacher Meetings', icon: Video },
+      { id: 'meetings', name: 'PTM', icon: Video },
       { id: 'excuse-letter', name: 'Leave Letters', icon: FileText },
       { id: 'complaints', name: 'Complaints & Support', icon: AlertOctagon },
     ],

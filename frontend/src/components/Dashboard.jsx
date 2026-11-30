@@ -213,7 +213,7 @@ const DashboardContent = () => {
   const isAiTutorPath = /\/student\/(learning|smart-learning|smart-learning-tutor)\/?$/.test(location.pathname);
   // AI tutor: the portal top bar only on phones/tablets (desktop tutor has its own header)
   const hideHeaderForTutor = isAiTutorPath && typeof window !== 'undefined' && window.innerWidth >= 1024;
-  const isContainedLearningPage = isSubjectsOverviewPath || isSubjectChaptersPath || isAiTutorPath || /\/student\/(study-materials|practice-papers|routine|assignments-lab|lesson-plan-status|holidays|noticeboard|chat|communication)\/?$/.test(location.pathname);
+  const isContainedLearningPage = isSubjectsOverviewPath || isSubjectChaptersPath || isAiTutorPath || /\/student\/(study-materials|practice-papers|routine|assignments-lab|lesson-plan-status|holidays|noticeboard|chat|communication|meetings|complaints|achievements)\/?$/.test(location.pathname);
   // Community Wall has its own page header — hide the portal header there.
   const isCommunityWallPath = /\/student\/assignments-academic-alcove\/?$/.test(location.pathname);
   const isFullscreenView = effectiveView === 'excuse-letter'
@@ -431,7 +431,7 @@ const DashboardContent = () => {
               </Suspense>
             </Motion.div>
             {!isFullscreenView && (
-              <div className="h-16 sm:h-18 md:hidden shrink-0" style={{ marginBottom: 'env(safe-area-inset-bottom, 0px)' }} aria-hidden="true" />
+              <div className="h-16 sm:h-18 lg:hidden shrink-0" style={{ marginBottom: 'env(safe-area-inset-bottom, 0px)' }} aria-hidden="true" />
             )}
           </main>
         </div>

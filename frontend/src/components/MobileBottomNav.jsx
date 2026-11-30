@@ -3,7 +3,7 @@ import {
   Home, FileBadge, BookOpen, Calendar, CalendarDays, MessageCircle, CircleUserRound,
   X, FileText, NotebookPen, Target, BarChart3, Users,
   Brain, Save, LogOut, GraduationCap, Bell, Heart, Zap,
-  ClipboardCheck, FlaskConical,
+  ClipboardCheck, FlaskConical, LayoutGrid, Star, Video, AlertOctagon, Activity, Trophy, CalendarClock,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { AUTH_NOTICE, logoutAndRedirect } from '../utils/authSession';
@@ -11,59 +11,65 @@ import { useStudentDashboard } from './StudentDashboardContext';
 import ConfirmDialog from './ConfirmDialog';
 import { getStudentModuleNotificationCount } from '../utils/moduleNotificationUtils';
 
-/* ─── Sub-menu definitions ─────────────────────────────────────────────── */
+/* ─── Sub-menu definitions — the same groups and pages as the desktop sidebar ── */
 const subMenus = {
   learn: {
-    title: 'Learn',
-    gradient: 'from-amber-500 to-orange-500',
+    title: 'Academics',
+    gradient: 'from-violet-600 to-indigo-600',
     items: [
-      { id: 'learning',                    name: 'Learning Hub',  icon: Brain,         color: 'bg-amber-500',  desc: 'Lessons & tutor' },
-      { id: 'assignments',                 name: 'Assignments',   icon: FileText,      color: 'bg-amber-600',  desc: 'Submit & track' },
-      { id: 'assignments-lab',             name: 'Virtual Lab',   icon: FlaskConical,  color: 'bg-amber-600',  desc: '3D experiments' },
-      { id: 'assignments-journal',         name: 'Journal',       icon: NotebookPen,   color: 'bg-amber-500',  desc: 'My notes' },
-      { id: 'assignments-academic-alcove', name: 'Community Wall', icon: Target,       color: 'bg-amber-600',  desc: 'Posts & polls' },
-      { id: 'results',                     name: 'Results',       icon: BarChart3,     color: 'bg-amber-500',  desc: 'Grades' },
-      { id: 'mastery',                     name: 'Mastery',       icon: Zap,           color: 'bg-amber-600',  desc: 'Topic strength' },
-      { id: 'error-analysis',              name: 'Error Analysis', icon: ClipboardCheck, color: 'bg-amber-500', desc: 'What to fix' },
+      { id: 'smart-learning-courses', name: 'My Subjects',      icon: GraduationCap,  color: 'bg-violet-500', desc: 'Chapters & lessons' },
+      { id: 'learning',               name: 'AI Tutor',         icon: Brain,          color: 'bg-violet-500', desc: 'Ask anything' },
+      { id: 'study-materials',        name: 'Study Materials',  icon: BookOpen,       color: 'bg-violet-500', desc: 'Notes & files' },
+      { id: 'assignments',            name: 'Assignments',      icon: FileText,       color: 'bg-violet-500', desc: 'Submit & track' },
+      { id: 'practice-papers',        name: 'Practice',         icon: ClipboardCheck, color: 'bg-violet-500', desc: 'Tryouts' },
+      { id: 'assignments-lab',        name: 'Virtual Lab',      icon: FlaskConical,   color: 'bg-violet-500', desc: 'Experiments' },
+      { id: 'assignments-journal',    name: 'Learning Journal', icon: NotebookPen,    color: 'bg-violet-500', desc: 'My notes' },
+      { id: 'results',                name: 'Results',          icon: BarChart3,      color: 'bg-violet-500', desc: 'Grades' },
     ],
   },
   school: {
-    title: 'School',
-    gradient: 'from-amber-500 to-orange-500',
+    title: 'School Life',
+    gradient: 'from-violet-600 to-indigo-600',
     items: [
-      { id: 'routine',            name: 'Timetable',    icon: Calendar,     color: 'bg-amber-500', desc: 'Class schedule' },
-      { id: 'attendance',         name: 'Attendance',   icon: Users,        color: 'bg-amber-600', desc: 'Track presence' },
-      { id: 'exams',              name: 'Exams',        icon: FileText,     color: 'bg-amber-500', desc: 'Exam routine' },
-      { id: 'admit-cards',        name: 'Admit Cards',  icon: FileBadge,    color: 'bg-amber-600', desc: 'Download admit card' },
-      { id: 'lesson-plan-status', name: 'Syllabus',     icon: BookOpen,     color: 'bg-amber-600', desc: 'Course status' },
-      { id: 'holidays',           name: 'Holidays',     icon: CalendarDays, color: 'bg-amber-500', desc: 'Holiday list' },
-      { id: 'noticeboard',        name: 'Notice Board', icon: Bell,         color: 'bg-amber-600', desc: 'Announcements' },
+      { id: 'routine',            name: 'Class Timetable',   icon: Calendar,      color: 'bg-violet-500', desc: 'Class schedule' },
+      { id: 'attendance',         name: 'Attendance',        icon: Users,         color: 'bg-violet-500', desc: 'Track presence' },
+      { id: 'exams',              name: 'Examinations',      icon: FileText,      color: 'bg-violet-500', desc: 'Exam routine' },
+      { id: 'admit-cards',        name: 'Admit Cards',       icon: FileBadge,     color: 'bg-violet-500', desc: 'Download' },
+      { id: 'lesson-plan-status', name: 'Syllabus',          icon: BookOpen,      color: 'bg-violet-500', desc: 'Course status' },
+      { id: 'holidays',           name: 'Holidays & Events', icon: CalendarClock, color: 'bg-violet-500', desc: 'Holiday list' },
+      { id: 'noticeboard',        name: 'Notice Board',      icon: Bell,          color: 'bg-violet-500', desc: 'Announcements' },
     ],
   },
   more: {
     title: 'More',
-    gradient: 'from-amber-500 to-orange-500',
+    gradient: 'from-violet-600 to-indigo-600',
     items: [
-      { id: 'profile',       name: 'Profile',       icon: CircleUserRound, color: 'bg-amber-500', desc: 'Your account' },
-      { id: 'notifications', name: 'Notifications',  icon: Bell,            color: 'bg-amber-600', desc: 'Alerts' },
-      { id: 'teacherfeedback', name: 'Teacher Feedback', icon: BarChart3,   color: 'bg-amber-600', desc: 'For your teachers' },
-      { id: 'meetings',      name: 'Parent Meetings', icon: CalendarDays,   color: 'bg-amber-500', desc: 'PTM schedule' },
-      { id: 'excuse-letter', name: 'Excuse Letter',  icon: FileText,        color: 'bg-amber-600', desc: 'Request leave' },
-      { id: 'complaints',    name: 'Complaints',     icon: X,               color: 'bg-amber-500', desc: 'Raise an issue' },
-      { id: 'wellbeing',     name: 'Wellbeing',      icon: Heart,           color: 'bg-amber-600', desc: 'Check-in & health' },
-      { id: 'achievements',  name: 'Achievements',   icon: Target,          color: 'bg-amber-500', desc: 'Badges earned' },
-      { id: 'logout',        name: 'Logout',         icon: LogOut,          color: 'bg-red-500',   desc: 'Sign out', action: 'logout' },
+      // Communication
+      { id: 'teacherfeedback', name: 'Teacher Feedback',        icon: Star,          color: 'bg-violet-500', desc: 'For your teachers' },
+      { id: 'meetings',        name: 'PTM', icon: Video,         color: 'bg-violet-500', desc: 'PTM schedule' },
+      { id: 'excuse-letter',   name: 'Leave Letters',           icon: FileText,      color: 'bg-violet-500', desc: 'Request leave' },
+      { id: 'complaints',      name: 'Complaints & Support',    icon: AlertOctagon,  color: 'bg-violet-500', desc: 'Raise an issue' },
+      // Wellbeing & Development
+      { id: 'wellbeing',       name: 'Emotional Wellbeing',     icon: Heart,         color: 'bg-violet-500', desc: 'Check-in' },
+      { id: 'health',          name: 'Health Records',          icon: Activity,      color: 'bg-violet-500', desc: 'Health' },
+      { id: 'achievements',    name: 'Achievements',            icon: Trophy,        color: 'bg-violet-500', desc: 'Certificates' },
+      // Community
+      { id: 'assignments-academic-alcove', name: 'Community Wall', icon: Target,     color: 'bg-violet-500', desc: 'Posts & polls' },
     ],
   },
 };
 
+// Each app icon gets its own colour (cycled), like a phone home screen
+const ICON_PALETTE = ['bg-violet-500', 'bg-sky-500', 'bg-emerald-500', 'bg-rose-500', 'bg-amber-500', 'bg-indigo-500', 'bg-teal-500', 'bg-pink-500', 'bg-orange-500', 'bg-cyan-500', 'bg-lime-600', 'bg-fuchsia-500'];
+
 /* ─── Bottom-nav tab definitions (5 tabs — the rest live under "More") ──── */
 const navItems = [
   { id: 'dashboard', label: 'Home',     icon: Home,          path: '/student' },
-  { id: 'learn',     label: 'Learn',    icon: GraduationCap, subMenu: 'learn' },
-  { id: 'school',    label: 'School',   icon: BookOpen,      subMenu: 'school' },
+  { id: 'learn',     label: 'Academics', icon: GraduationCap, subMenu: 'learn' },
+  { id: 'school',    label: 'School',    icon: BookOpen,      subMenu: 'school' },
   { id: 'chat',      label: 'Messages', icon: MessageCircle, path: '/student/chat' },
-  { id: 'profile',   label: 'Profile',  icon: CircleUserRound, path: '/student/profile', avatar: true, action: 'profile-menu' },
+  // More = only the pages that have no tab of their own in this bar
+  { id: 'more',      label: 'More',     icon: LayoutGrid,    subMenu: 'more' },
 ];
 
 // Every view served by the Learning hub — legacy ids keep deep links alive.
@@ -143,7 +149,7 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
           />
 
           {/* Slide-up panel */}
-          <div className="fixed bottom-16 left-2 right-2 sm:left-auto sm:right-4 sm:w-96 z-50 lg:hidden bg-white rounded-3xl shadow-2xl overflow-hidden animate-slide-up-panel">
+          <div className={`fixed bottom-16 left-2 right-2 sm:bottom-[4.75rem] sm:left-0 sm:right-0 sm:mx-auto z-50 lg:hidden bg-white rounded-3xl shadow-2xl overflow-hidden animate-slide-up-panel ${openMenu === 'more' ? 'sm:w-[34rem]' : 'sm:w-96'}`}>
             {/* Coloured header */}
             <div className={`bg-linear-to-r ${currentMenu.gradient} px-5 py-3.5 flex items-center justify-between`}>
               <span className="text-white font-bold text-base tracking-wide">
@@ -158,9 +164,10 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
             </div>
 
             {/* App-icon card grid */}
-            <div className="p-4 sm:p-5 grid grid-cols-3 gap-3 sm:gap-4 max-h-[70vh] overflow-y-auto">
-              {currentMenu.items.map((item) => {
+            <div className={`p-4 sm:p-5 grid grid-cols-3 gap-3 sm:gap-4 max-h-[70vh] overflow-y-auto ${openMenu === 'more' ? 'sm:grid-cols-4' : ''}`}>
+              {currentMenu.items.map((item, idx) => {
                 const Icon = item.icon;
+                const iconColor = item.action === 'logout' ? 'bg-red-500' : ICON_PALETTE[idx % ICON_PALETTE.length];
                 const isActive =
                   activeView === item.id || activeView.startsWith(`${item.id}-`);
                 const notificationCount = item.action === 'logout' ? 0 : getModuleCount(item.id);
@@ -171,13 +178,13 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
                     onClick={() => handleCardPress(item)}
                     className={`flex flex-col items-center gap-2 p-3 rounded-2xl transition-all active:scale-90 ${
                       isActive
-                        ? 'bg-amber-50 ring-2 ring-amber-400'
+                        ? 'bg-violet-50 ring-2 ring-violet-400'
                         : 'bg-gray-50 active:bg-gray-100'
                     }`}
                   >
                     {/* iOS-style app icon */}
                     <div
-                      className={`relative rounded-2xl ${item.color} flex items-center justify-center shadow-md w-13 h-13 sm:w-15 sm:h-15`}
+                      className={`relative rounded-full ${iconColor} flex items-center justify-center shadow-md w-13 h-13 sm:w-15 sm:h-15`}
                     >
                       <Icon size={24} className="text-white sm:w-7 sm:h-7" strokeWidth={1.8} />
                       {notificationCount > 0 && (
@@ -189,7 +196,7 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
 
                     <span
                       className={`text-[11px] sm:text-xs font-semibold text-center leading-tight ${
-                        isActive ? 'text-amber-600' : 'text-gray-700'
+                        isActive ? 'text-violet-700' : 'text-gray-700'
                       }`}
                     >
                       {item.name}
@@ -225,7 +232,7 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
 
       {/* ── Bottom nav bar ───────────────────────────────────────────────── */}
       <nav
-        className="fixed bottom-0 left-0 right-0 z-50 md:hidden bg-white border-t border-gray-100 shadow-[0_-4px_20px_rgba(0,0,0,0.07)]"
+        className="fixed bottom-0 left-0 right-0 z-50 lg:hidden bg-white border-t border-gray-100 shadow-[0_-4px_20px_rgba(0,0,0,0.07)]"
         style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
       >
         {/* Special Journal Save Footer */}

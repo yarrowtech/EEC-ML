@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { createResponseCache } = require('../utils/responseCache');
 
-// Parent meeting list (used by the calendar). Cleared by any write here.
+// Parent + student meeting lists. Cleared by any meeting write in this router.
 const parentMeetingsCache = createResponseCache({ ttlMs: 60 * 1000 });
 router.use(parentMeetingsCache.invalidateOnWrite);
 const ParentMeeting = require('../models/ParentMeeting');
@@ -681,7 +681,7 @@ router.delete('/teacher/delete/:id', authTeacher, async (req, res) => {
 
 // Students can view meetings scheduled about them. Parent responses remain
 // protected by the parent-only endpoints below.
-router.get('/student/my-meetings', authStudent, async (req, res) => {
+router.get('/student/my-meetings', authStudent, parentMeetingsCache.cache, async (req, res) => {
   try {
     const schoolId = req.schoolId || req.user?.schoolId || null;
     if (!schoolId) return res.status(400).json({ error: 'schoolId is required' });

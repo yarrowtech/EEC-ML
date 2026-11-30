@@ -121,7 +121,9 @@ export const getStudentModuleNotificationCount = (
   seenState = {},
   seenExtraCount = 0,
 ) => {
-  const all = Array.isArray(notifications) ? notifications : [];
+  // Already-read notifications (read from the bell / Notifications page, or on
+  // another device) never count, even if this module page was not opened.
+  const all = (Array.isArray(notifications) ? notifications : []).filter((notification) => !notification?.isRead);
   const seenIds = new Set(Array.isArray(seenState?.[moduleId]) ? seenState[moduleId] : []);
   const matched = moduleId === 'notifications'
     ? all.filter((notification) => notificationId(notification) && !seenIds.has(notificationId(notification))).length

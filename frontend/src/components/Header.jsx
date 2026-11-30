@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Bell,
   Search,
-  Menu,
   CalendarDays,
   X,
   ChevronDown,
@@ -285,13 +284,18 @@ const Header = ({ sidebarOpen, setSidebarOpen, onOpenProfile }) => {
 
           {/* Left: Sidebar toggle + Greeting */}
           <div className="flex min-w-0 items-center gap-2 sm:gap-3 lg:shrink-0">
-            <button
-              onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="lg:hidden p-2 rounded-xl hover:bg-gray-100 active:scale-95 transition-all"
-              aria-label="Toggle sidebar"
-            >
-              <Menu size={20} className="text-gray-600" />
-            </button>
+            {/* Mobile/tablet: school logo + short name on the left */}
+            <div className="flex min-w-0 items-center gap-2 lg:hidden">
+              {studentData.schoolLogo && (
+                <img
+                  src={studentData.schoolLogo}
+                  alt=""
+                  className="h-8 w-8 shrink-0 rounded-full border border-gray-200 bg-white object-cover"
+                  onError={(e) => { e.target.style.display = 'none'; }}
+                />
+              )}
+              <p className="truncate text-base font-bold tracking-wide text-gray-900">{schoolShortName || 'Student'}</p>
+            </div>
             {/* Desktop: school logo + name, then date and time */}
             <div className="hidden min-w-0 items-center gap-3 lg:flex">
               {studentData.schoolLogo && (
@@ -313,19 +317,6 @@ const Header = ({ sidebarOpen, setSidebarOpen, onOpenProfile }) => {
             </div>
           </div>
 
-          {/* Mobile/tablet: school logo + short name, centred on the whole bar (not just the
-              space between the ☰ and the right-hand buttons, which are different widths). */}
-          <div className="pointer-events-none absolute left-1/2 top-1/2 flex max-w-[calc(100%-11rem)] -translate-x-1/2 -translate-y-1/2 items-center justify-center gap-2 md:max-w-[calc(100%-22rem)] lg:hidden">
-            {studentData.schoolLogo && (
-              <img
-                src={studentData.schoolLogo}
-                alt=""
-                className="h-8 w-8 shrink-0 rounded-full border border-gray-200 bg-white object-cover"
-                onError={(e) => { e.target.style.display = 'none'; }}
-              />
-            )}
-            <p className="truncate text-base font-bold tracking-wide text-gray-900">{schoolShortName || 'Student'}</p>
-          </div>
 
           {/* Jump-to search (destination picker, not full-text search): hidden
               until the search icon is clicked, then it slides open with a close
@@ -489,7 +480,7 @@ const Header = ({ sidebarOpen, setSidebarOpen, onOpenProfile }) => {
             <div className="hidden md:block w-px h-6 bg-gray-200" />
 
             {/* Profile menu (photo → My Profile / Logout) — tablets and desktops; phones use the bottom nav */}
-            <div className="relative hidden md:block" ref={profileRef}>
+            <div className="relative" ref={profileRef}>
               <button
                 className="flex items-center gap-2 rounded-xl p-1.5 bg-gray-100 hover:bg-gray-200 active:scale-95 transition-all"
                 onClick={toggleProfile}
