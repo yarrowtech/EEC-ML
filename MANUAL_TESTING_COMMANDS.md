@@ -662,6 +662,69 @@ Check that Sl No stays on one line and the Results filter displays only class na
 3. Verify a published exam shows all subjects, including groups with more than five, with dates, times, and venues where available. Check that Download schedule opens the PDF download and Practice test opens the named subject's mock exam.
 4. Verify unpublished exams explain when subject dates and rooms will appear. Follow View results and confirm it opens the student Results page.
 
+## Parent results
+
+1. Sign in as a parent and open `/parents/academic`. On desktop, select an exam from the list and verify that its scorecard opens alongside it.
+2. On a phone or tablet, open an exam card, then select **All results** to return to the cards. Expand a subject under **Assignments** and verify its marks and teacher feedback.
+3. If multiple children are linked, switch children and verify that exam and assignment results belong to the newly selected child.
+
+## Parent dashboard exam dates
+
+Open `/parents` for a child with a published result. Verify **Latest Exam Result** shows the start and end dates configured for that exam group, including when the child's published paper dates cover only part of the schedule.
+
+## Parent bottom navigation
+
+Open the parent portal on a phone and tablet. Verify the five footer tabs are evenly spaced and the active tab shows a violet circle. Open **More** and select **Child Profile**. Verify the panel closes, the profile opens, and **More** stays highlighted. Check that the footer clears the device safe area and the page controls remain visible above it.
+
+In the top bar, tap the profile photo and verify the dropdown contains **Child Profile**, **Documents**, and **Sign out**. For an account without a photo, verify the button shows initials.
+
+## Parent excuse letters
+
+1. Open `/parents/excuse-letters`. Verify the compact summary, table, filters and pagination. On a phone, scroll the table horizontally to reach **View** and open a letter.
+2. Select **New Letter** and verify the drawer opens. Choose a child and submit a leave request.
+3. For a letter submitted by a child, approve or reject it from **Needs your approval** and verify the letter status updates.
+
+## Parent child profile
+
+Open `/parents/profile` for a linked child with a saved admission number. Verify **Admission No.** matches the school record.
+For a linked child without a saved admission number, verify the profile uses the enrollment number or student code in the same order as admit cards.
+
+## Parent teacher feedback
+
+1. For a linked child with feedback submitted before and during the current feedback window, compare Student Teacher Feedback with `/parents/teacher-feedback`. Verify the same teacher and subject pairs are marked complete.
+2. Check a legacy submission stored with just the subject name. Verify it marks the corresponding teacher and subject complete and the parent sees the completion status and submission date.
+3. Before a feedback window opens, verify the page fills the content area with **Feedback not started** and hides the teacher list. Once the window opens, verify the list appears and **Given** badges use white text on green. After it closes, verify the list shows completion history alongside the closed status.
+
+## Parent chat
+
+1. Open `/parents/chat` on a laptop and verify the conversation list and active chat appear side by side with independently scrollable content.
+2. On a phone or tablet below 1024 px, open a conversation and verify the composer stays above the portal navigation. Use **Back to conversations** to return to the list.
+3. Start a conversation from the teacher picker, send a message, and verify that chat settings still apply the selected theme and wallpaper.
+
+## Parent calendar
+
+Open the parent sidebar and verify that School Calendar is absent.
+
+1. Open `/parents/calendar` and navigate to January and December. Verify the month controls stop at the current year's boundaries and Upcoming excludes next year's events.
+2. Verify the Upcoming month has white text on red for holidays and on violet for other events. Check that the day has black text on white. Select a row to open its event.
+
+## Parent notices
+
+1. Open `/parents/notices` on a laptop and desktop. Verify the list and detail header omit the poster line and the list omits the target class and section.
+2. On a phone or tablet, open a formal notice with a signature and no stored poster name. Verify the list and detail header display the signer's name.
+3. On a tablet with multiple pages of notices, rotate between portrait and landscape. Verify **Previous** and **Next** stay visible above the bottom navigation and the notice list scrolls independently.
+
+## Parent fees on phones and tablets
+
+1. Open `/parents/fees` for a child with an unpaid installment. At 390 px, verify the three fee summary cards are compact and the Installment Plan is hidden. Verify **Pay Now** remains visible and the installments still appear in **Transaction History & Dues**.
+2. At 768 px and 1024 px, verify the summary cards are compact and installments stay in one horizontal row. With a plan that exceeds the available width, scroll the row to reach the last installment.
+
+## Parent achievements
+
+1. Open `/parents/achievements` on desktop and select an achievement. Verify the certificate opens beside the list. On mobile, tap an achievement to open its certificate fullscreen.
+2. Filter by category and class and search by title. Verify achievements from previous sessions appear when their classes are selected.
+3. Try **Download** with an uploaded certificate and a generated certificate. Switch children and verify the list and certificate update to the selected child.
+
 ## Student syllabus by academic session
 
 1. Configure the active academic session with start and end dates. For the student's class, section, and assigned teacher, prepare published plans dated before, within, and after that session, plus a draft dated within it.
@@ -675,3 +738,9 @@ Check that Sl No stays on one line and the Results filter displays only class na
 1. Open /student/holidays on desktop and mobile. Check that the compact Overview cards sit side by side on desktop and stack without horizontal scrolling on mobile.
 2. Move through the calendar months and verify that holiday ranges, published exam dates, and today are highlighted. Open View All for the upcoming list and View Full List for the holiday filters.
 3. Download the Holiday List PDF and verify that it contains the school's holidays and date ranges.
+
+## Parent holidays
+
+1. Open `/parents/holidays` and verify that **Overview**, **Holidays**, and **Events** match the student holiday layout. Check the calendar highlights and holiday filters on a phone and desktop.
+2. Switch between linked children with different published exams. Verify the calendar and upcoming events show the selected child's exams.
+3. Download the Holiday List PDF and verify the school name and holiday date ranges.

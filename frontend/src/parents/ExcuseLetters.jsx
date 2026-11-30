@@ -3,8 +3,8 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  AlertCircle, CalendarDays, CheckCircle2, CheckSquare, ChevronDown, ChevronRight, ClipboardList, Clock3, FileText, Filter, ChevronLeft,
-  Heart, Home, Loader2, MoreHorizontal, Plane, Plus, Search, Send, Users, X, XCircle,
+  AlertCircle, ArrowRight, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Clock3, FileText, Filter, ChevronLeft,
+  Heart, Home, Loader2, MoreHorizontal, Plane, Plus, Search, Send, X, XCircle,
 } from 'lucide-react';
 import { parentApiJson } from './parentApi';
 import { subscribeSocketEvent } from '../hooks/useCommunityWallUnread';
@@ -12,16 +12,15 @@ import Loading from './Loading';
 import { EmptyState, ErrorState } from './StateBlock';
 import { useDialog } from './useDialog';
 
-const CARD = 'rounded-xl ';
 const INPUT = 'w-full rounded-lg border border-slate-200 px-2.5 py-2 text-xs outline-none transition focus:border-blue-300 focus:ring-2 focus:ring-blue-100';
 const REASON_MAX = 1000;
 const LOG_PAGE_SIZE = 6;
 
 const REASON_TYPES = [
-  { value: 'medical', label: 'Medical', Icon: Heart, tone: 'bg-rose-50 text-rose-600' },
-  { value: 'family', label: 'Family', Icon: Home, tone: 'bg-violet-50 text-violet-600' },
-  { value: 'travel', label: 'Travel', Icon: Plane, tone: 'bg-cyan-50 text-cyan-700' },
-  { value: 'other', label: 'Other', Icon: MoreHorizontal, tone: 'bg-slate-100 text-slate-600' },
+  { value: 'medical', label: 'Medical', Icon: Heart, tone: 'bg-rose-700' },
+  { value: 'family', label: 'Family', Icon: Home, tone: 'bg-violet-700' },
+  { value: 'travel', label: 'Travel', Icon: Plane, tone: 'bg-cyan-700' },
+  { value: 'other', label: 'Other', Icon: MoreHorizontal, tone: 'bg-slate-700' },
 ];
 const reasonMeta = (value) => REASON_TYPES.find((r) => r.value === value) || REASON_TYPES[3];
 // "Other" letters show the parent's own wording when they typed one.
@@ -32,12 +31,6 @@ const RISE = {
   hidden: { opacity: 0, y: 10 },
   show: { opacity: 1, y: 0, transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] } },
 };
-const LIST_MOTION = { hidden: {}, show: { transition: { staggerChildren: 0.04 } } };
-const ITEM = {
-  hidden: { opacity: 0, y: 8 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.22, ease: 'easeOut' } },
-};
-
 const fmtDate = (v) => {
   const d = new Date(v);
   return !v || Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -204,9 +197,10 @@ const ExcuseLetters = () => {
   }
 
   return (
-    <motion.div variants={PAGE_MOTION} initial="hidden" animate="show" className="space-y-3 p-3 sm:p-4 md:p-5">
-      <motion.header variants={RISE} className="flex flex-wrap items-center gap-3">
-        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-rose-50 text-rose-500"><FileText size={22} /></span>
+    <motion.div variants={PAGE_MOTION} initial="hidden" animate="show" className="min-h-full p-3 sm:p-4">
+      <div data-flat className="overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-sm">
+      <motion.header variants={RISE} className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-4 py-3 sm:px-5">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600"><FileText size={22} /></span>
         <div className="min-w-0 flex-1">
           <h1 className="text-lg font-bold leading-tight text-[#0b1446] sm:text-xl">Excuse Letters</h1>
           <p className="text-xs text-slate-500 sm:text-sm">Send absence requests to your child&apos;s class teacher and track their status.</p>
@@ -215,17 +209,31 @@ const ExcuseLetters = () => {
           type="button"
           onClick={openCreate}
           disabled={!children.length}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-violet-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+          className="inline-flex items-center justify-center gap-1.5 rounded-full bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <Plus size={16} /> Create New
+          <Plus size={16} /> New Letter
         </button>
       </motion.header>
 
-      {error ? <ErrorState message={error} onRetry={loadLetters} /> : null}
+      <motion.div variants={RISE} className="grid grid-cols-2 gap-2 px-4 pt-3 sm:grid-cols-4 sm:px-5">
+        {[
+          { label: 'Total', value: stats.total, tone: 'bg-indigo-50 text-indigo-700' },
+          { label: 'Pending', value: stats.pending, tone: 'bg-amber-50 text-amber-700' },
+          { label: 'Approved', value: stats.approved, tone: 'bg-emerald-50 text-emerald-700' },
+          { label: 'Rejected', value: stats.rejected, tone: 'bg-rose-50 text-rose-700' },
+        ].map(({ label, value, tone }) => (
+          <div key={label} className={`rounded-xl px-3 py-2 ${tone}`}>
+            <p className="text-lg font-bold leading-tight">{value}</p>
+            <p className="text-[11px] font-medium">{label}</p>
+          </div>
+        ))}
+      </motion.div>
+
+      {error ? <div className="px-4 pt-3 sm:px-5"><ErrorState message={error} onRetry={loadLetters} /></div> : null}
 
       {/* Letters written by the child: parent approves before the class teacher sees them */}
       {awaitingLetters.length > 0 && (
-        <motion.section variants={RISE} className="rounded-2xl border border-violet-200 bg-violet-50/60 p-3">
+        <motion.section variants={RISE} className="mx-4 mt-3 rounded-xl border border-violet-200 bg-violet-50/60 p-3 sm:mx-5">
           <div className="mb-2 flex items-center gap-2">
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-600 text-white"><Clock3 size={16} /></span>
             <div>
@@ -281,27 +289,8 @@ const ExcuseLetters = () => {
         </motion.section>
       )}
 
-      {/* Stats */}
-      <motion.div variants={RISE} className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-        {[
-          { label: 'Total Letters', value: stats.total, sub: 'All requests', Icon: FileText, card: 'border-blue-100 bg-blue-50/40', icon: 'bg-blue-100/80 text-blue-600', tone: 'text-blue-600' },
-          { label: 'Pending', value: stats.pending, sub: 'Awaiting teacher', Icon: Clock3, card: 'border-amber-100 bg-amber-50/40', icon: 'bg-amber-100/80 text-amber-600', tone: 'text-amber-600' },
-          { label: 'Approved', value: stats.approved, sub: 'Leave accepted', Icon: CheckSquare, card: 'border-emerald-100 bg-emerald-50/40', icon: 'bg-emerald-100/80 text-emerald-600', tone: 'text-emerald-600' },
-          { label: 'Rejected', value: stats.rejected, sub: 'Not accepted', Icon: XCircle, card: 'border-violet-100 bg-violet-50/40', icon: 'bg-violet-100/80 text-violet-600', tone: 'text-violet-600' },
-        ].map(({ label, value, sub, Icon, card, icon, tone }) => (
-          <div key={label} className={`flex items-center gap-3 rounded-xl border px-3 py-2.5 ${card}`}>
-            <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${icon}`}><Icon size={20} /></span>
-            <div className="min-w-0">
-              <p className={`truncate text-xs font-medium ${tone}`}>{label}</p>
-              <p className="text-xl font-bold leading-tight text-[#0b1446]">{value}</p>
-              <p className="truncate text-[11px] text-slate-500">{sub}</p>
-            </div>
-          </div>
-        ))}
-      </motion.div>
-
       {/* Letter log */}
-      <motion.section variants={RISE} className={`${CARD} p-3`}>
+      <motion.section variants={RISE} className="px-4 py-3 sm:px-5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-50 text-violet-600"><ClipboardList size={18} /></span>
@@ -362,83 +351,56 @@ const ExcuseLetters = () => {
         </div>
 
         {filtered.length === 0 ? (
-          <EmptyState icon={FileText} title="No excuse letters" hint={searchTerm || statusFilter !== 'all' ? 'Nothing matches this filter.' : 'Tap “Create New” to send an absence request.'} />
+          <EmptyState icon={FileText} title="No excuse letters" hint={searchTerm || statusFilter !== 'all' ? 'Nothing matches this filter.' : 'Tap “New Letter” to send an absence request.'} />
         ) : (
-          <motion.div key={`${statusFilter}-${currentLogPage}`} variants={LIST_MOTION} initial="hidden" animate="show" className="grid gap-2 md:grid-cols-2 lg:grid-cols-1">
-            {pagedLetters.map((letter) => {
-              const reason = { ...reasonMeta(letter.reasonType), label: reasonLabel(letter) };
-              const days = dayCount(letter.dateFrom, letter.dateTo);
-              return (
-                <motion.article
-                  key={letter._id}
-                  variants={ITEM}
-                  className="rounded-xl border border-slate-100 bg-gray-50 p-3 transition hover:border-blue-100 shadow-sm hover:shadow-[0_4px_14px_rgba(15,23,42,0.05)] lg:flex lg:items-center lg:gap-3 lg:rounded-lg lg:p-2.5"
-                >
-                  {/* Phone / tablet: compact card */}
-                  <div className="space-y-2 lg:hidden">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-[#0b1446]">{letter.studentName || 'Student'}</p>
-                        <p className="truncate text-[11px] text-slate-500">
-                          Class {letter.className || '—'}{letter.sectionName ? ` - ${letter.sectionName}` : ''}
-                        </p>
-                      </div>
-                      <div className="shrink-0">{statusChip(letter.status, letter)}</div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-full bg-slate-200/60 px-2.5 py-1.5 text-[11px]">
-                      <span className="inline-flex items-center gap-1 font-medium text-[#0b1446]">
-                        <CalendarDays size={12} className="text-blue-600" />
-                        {fmtDate(letter.dateFrom)}{days > 1 ? ` → ${fmtDate(letter.dateTo)}` : ''}
-                      </span>
-                      <span className="text-slate-400">·</span>
-                      <span className="text-slate-500">{days} day{days === 1 ? '' : 's'}</span>
-                    </div>
-                    <p className="line-clamp-2 text-xs text-slate-600">{letter.reason}</p>
-                    <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-medium ${reason.tone}`}>{reason.label}</span>
-                        <span className="truncate text-[10px] text-slate-400">Sent {fmtDate(letter.createdAt)}</span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setDetail(letter)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-violet-600 text-white px-2.5 py-1.5 text-[11px] font-semiboldtransition"
-                      >
-                        View <ChevronRight size={13} />
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Desktop: single row */}
-                  <div className="hidden w-48 shrink-0 rounded-md bg-slate-50 px-3 py-2 lg:block">
-                    <p className="flex items-center gap-1.5 truncate text-xs font-medium text-[#0b1446]"><CalendarDays size={13} className="text-blue-600" />{fmtDate(letter.dateFrom)}{days > 1 ? ` → ${fmtDate(letter.dateTo)}` : ''}</p>
-                    <p className="text-[11px] text-slate-500">{days} day{days === 1 ? '' : 's'} · Sent {fmtDate(letter.createdAt)}</p>
-                  </div>
-                  <div className="hidden min-w-0 flex-1 lg:block">
-                    <p className="truncate text-sm font-bold text-[#0b1446]">{letter.studentName || 'Student'}</p>
-                    <p className="line-clamp-1 text-xs text-slate-500">{letter.reason}</p>
-                  </div>
-                  <span className={`hidden w-fit shrink-0 rounded-full px-3 py-0.5 text-[11px] font-medium lg:inline-block ${reason.tone}`}>{reason.label}</span>
-                  <div className="hidden min-w-0 w-[28%] lg:block">
-                    {statusChip(letter.status, letter)}
-                    <p className="mt-1 flex items-start gap-1.5 text-[11px] text-slate-600">
-                      <Users size={13} className="mt-0.5 shrink-0 text-slate-500" />
-                      <span className="min-w-0 truncate">
-                        Class Teacher · Class {letter.className || '—'}{letter.sectionName ? ` - Section ${letter.sectionName}` : ''}
-                      </span>
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setDetail(letter)}
-                    className="hidden shrink-0 items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-600 transition hover:bg-blue-50 lg:inline-flex"
-                  >
-                    <FileText size={14} /> View Details <ChevronRight size={14} className="text-slate-500" />
-                  </button>
-                </motion.article>
-              );
-            })}
-          </motion.div>
+          <div className="overflow-x-auto rounded-xl border border-slate-100">
+            <table className="w-full min-w-[600px] text-left text-sm">
+              <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  {['Sl No', 'Child', 'Leave dates', 'Type', 'Status', 'Action'].map((label) => (
+                    <th key={label} scope="col" className="whitespace-nowrap px-3 py-2.5 last:text-right">{label}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {pagedLetters.map((letter, index) => {
+                  const reason = reasonMeta(letter.reasonType);
+                  const days = dayCount(letter.dateFrom, letter.dateTo);
+                  return (
+                    <tr key={letter._id} className="hover:bg-slate-50/70">
+                      <td className="px-3 py-2.5 text-slate-500">{(currentLogPage - 1) * LOG_PAGE_SIZE + index + 1}</td>
+                      <td className="px-3 py-2.5 font-semibold text-slate-900">{letter.studentName || 'Student'}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">
+                        <span className="inline-flex items-center gap-1.5">
+                          {fmtDate(letter.dateFrom)}
+                          {days > 1 && (
+                            <>
+                              <ArrowRight size={14} aria-hidden="true" />
+                              <span className="sr-only">to</span>
+                              {fmtDate(letter.dateTo)}
+                            </>
+                          )}
+                        </span>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-medium text-white ${reason.tone}`}>{reasonLabel(letter)}</span>
+                      </td>
+                      <td className="px-3 py-2.5">{statusChip(letter.status, letter)}</td>
+                      <td className="px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setDetail(letter)}
+                          className="rounded-lg bg-indigo-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-indigo-800"
+                        >
+                          View
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         )}
 
         {filtered.length > 0 ? (
@@ -469,11 +431,13 @@ const ExcuseLetters = () => {
         ) : null}
       </motion.section>
 
-      {/* Create modal (portal → full-screen backdrop; bottom sheet on phones) */}
+      </div>
+
+      {/* Create drawer */}
       {createPortal(
         <AnimatePresence>
           {showCreate && (
-            <motion.div className="fixed inset-0 z-[100] flex items-end justify-center sm:items-center sm:p-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+            <motion.div className="fixed inset-0 z-[140] flex justify-end" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
               <div className="absolute inset-0 bg-black/50 backdrop-blur-[2px]" onClick={() => setShowCreate(false)} aria-hidden="true" />
               <motion.form
                 ref={createRef}
@@ -482,11 +446,11 @@ const ExcuseLetters = () => {
                 aria-modal="true"
                 aria-labelledby="excuse-create-title"
                 onSubmit={submitLetter}
-                initial={{ opacity: 0, y: 40 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 40 }}
+                initial={{ x: '100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: '100%' }}
                 transition={{ duration: 0.22 }}
-                className="relative flex max-h-[92dvh] w-full flex-col rounded-t-2xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl outline-none sm:max-w-lg sm:rounded-2xl sm:pb-0 lg:max-w-2xl"
+                className="relative flex h-full w-full max-w-md flex-col bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl outline-none"
               >
                 <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3">
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -499,7 +463,7 @@ const ExcuseLetters = () => {
                   <button type="button" onClick={() => setShowCreate(false)} aria-label="Close" className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"><X size={16} /></button>
                 </div>
                 <div className="min-h-0 flex-1 overflow-y-auto p-4">
-                <div className="grid gap-3 lg:grid-cols-2">
+                <div className="space-y-4">
                   <div className="space-y-3">
                     <div>
                       <label htmlFor="excuse-student" className="mb-1 block text-xs font-medium text-[#0b1446]">Child <span className="text-rose-500">*</span></label>
@@ -507,7 +471,7 @@ const ExcuseLetters = () => {
                         {selectedChild?.profilePic ? (
                           <img src={selectedChild.profilePic} alt="" className="h-8 w-8 shrink-0 rounded-full object-cover" />
                         ) : (
-                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-violet-600 text-xs font-bold text-violet-600">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700">
                             {String(selectedChild?.name || 'C').charAt(0).toUpperCase()}
                           </span>
                         )}
@@ -615,13 +579,13 @@ const ExcuseLetters = () => {
                   {formError && (
                     <p role="alert" className="mb-2 flex items-center gap-2 text-xs text-rose-600"><AlertCircle size={14} /> {formError}</p>
                   )}
-                  <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+                  <div className="grid grid-cols-2 gap-2">
                     <button type="button" onClick={() => setShowCreate(false)} className="rounded-full border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50">Cancel</button>
                     <motion.button
                       type="submit"
                       disabled={submitting || !children.length}
                       whileTap={{ scale: 0.99 }}
-                      className="flex items-center justify-center gap-2 rounded-full bg-violet-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
+                      className="flex items-center justify-center gap-2 rounded-full bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {submitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                       {submitting ? 'Sending…' : 'Submit'}
@@ -663,7 +627,7 @@ const ExcuseLetters = () => {
                 <div className="space-y-3 overflow-y-auto p-4 text-xs">
                   <div className="flex flex-wrap gap-1.5">
                     {statusChip(detail.status, detail)}
-                    <span className={`rounded-full px-3 py-0.5 text-[11px] font-medium ${reasonMeta(detail.reasonType).tone}`}>{reasonLabel(detail)}</span>
+                    <span className={`rounded-full px-3 py-0.5 text-[11px] font-medium text-white ${reasonMeta(detail.reasonType).tone}`}>{reasonLabel(detail)}</span>
                   </div>
                   <dl className="grid grid-cols-[90px_1fr] gap-x-2 gap-y-1.5 sm:grid-cols-[110px_1fr]">
                     <dt className="text-slate-500">Class</dt><dd className="text-slate-800">{detail.className || '—'}{detail.sectionName ? ` - Section ${detail.sectionName}` : ''}</dd>

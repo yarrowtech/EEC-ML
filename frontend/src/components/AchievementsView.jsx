@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award, Calendar, ChevronRight, CircleSlash, Download, GraduationCap, LayoutGrid, Loader2, Maximize2, Medal,
   Search, Sparkles, Trophy, X, Zap, Filter, ChevronDown,
 } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
+import { createPortal } from 'react-dom';
 import { fetchCachedJson, peekCachedJson } from '../utils/studentApiCache';
 import { useStudentDashboard } from './StudentDashboardContext';
 
@@ -110,7 +111,6 @@ GeneratedCertificate.displayName = 'GeneratedCertificate';
 /* ------------------------------------------------------------------ */
 
 const AchievementsView = () => {
-  const location = useLocation();
   const { profile } = useStudentDashboard() || {};
   const [classTeacherName, setClassTeacherName] = useState(() => peekCachedJson(`${API_BASE}/api/student/auth/class-teacher`)?.data?.teacher?.name || '');
   useEffect(() => {
@@ -120,29 +120,9 @@ const AchievementsView = () => {
   }, []);
   const [student, setStudent] = useState(null);
   const [academicContext, setAcademicContext] = useState(null);
-  const [selectedSessions, setSelectedSessions] = useState(null); // null = current session
-  const [searchOpen, setSearchOpen] = useState(false);
   const [achievements, setAchievements] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('all');
-  const [query, setQuery] = useState('');
-  const [selectedId, setSelectedId] = useState('');
-  const [fullscreen, setFullscreen] = useState(false);
-  const [downloading, setDownloading] = useState(false);
-  const [filterOpen, setFilterOpen] = useState(false);
-  const certRef = useRef(null);
-  const certBigRef = useRef(null);
-  const filterRef = useRef(null);
-  useEffect(() => {
-    if (!filterOpen) return undefined;
-    const onDown = (e) => { if (filterRef.current && !filterRef.current.contains(e.target)) setFilterOpen(false); };
-    const onKey = (e) => { if (e.key === 'Escape') setFilterOpen(false); };
-    document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey); };
-  }, [filterOpen]);
-
   useEffect(() => {
     const fetchAchievements = async () => {
       setLoading(true);
@@ -170,10 +150,50 @@ const AchievementsView = () => {
     fetchAchievements();
   }, []);
 
+  return (
+    <AchievementGallery
+      achievements={achievements}
+      academicContext={academicContext}
+      student={student}
+      profile={profile}
+      classTeacherName={classTeacherName}
+      loading={loading}
+      error={error}
+    />
+  );
+};
+
+export const AchievementGallery = ({
+  achievements, academicContext, student, profile, classTeacherName, loading, error, onRetry, isParent = false,
+}) => {
+  const location = useLocation();
+  const targetAchievementId = new URLSearchParams(location.search).get('achievementId') || '';
+  const Container = isParent ? 'section' : 'main';
+  const [selectedSessions, setSelectedSessions] = useState(null); // null = current session
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState('');
+  const [fullscreen, setFullscreen] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const certRef = useRef(null);
+  const certBigRef = useRef(null);
+  const filterRef = useRef(null);
+  useEffect(() => {
+    if (!filterOpen) return undefined;
+    const onDown = (e) => { if (filterRef.current && !filterRef.current.contains(e.target)) setFilterOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setFilterOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [filterOpen]);
+
   const withIds = useMemo(
     () => achievements.map((item, idx) => ({ item, id: resolveAchievementId(item, idx) })),
     [achievements],
   );
+  const targetSession = sessionKey(withIds.find(({ id }) => id === targetAchievementId)?.item?.session);
   const sessionOptions = useMemo(() => {
     const options = new Map();
     const add = (session, className) => {
@@ -195,22 +215,25 @@ const AchievementsView = () => {
   const selectedSessionKeys = useMemo(
     () => {
       if (selectedSessions) return selectedSessions;
+      if (targetSession) return [targetSession];
       // Default: the school's active session (falls back to the newest one listed)
       const activeKey = sessionKey(academicContext?.activeSession);
       if (activeKey && sessionOptions.some((o) => o.key === activeKey)) return [activeKey];
       return sessionOptions[0] ? [sessionOptions[0].key] : [];
     },
-    [selectedSessions, sessionOptions, academicContext?.activeSession]
+    [selectedSessions, targetSession, sessionOptions, academicContext?.activeSession]
   );
-  const inSelectedSession = (item) => !sessionOptions.length || !item?.session || selectedSessionKeys.includes(sessionKey(item.session));
+  const inSelectedSession = useCallback(
+    (item) => !sessionOptions.length || !item?.session || selectedSessionKeys.includes(sessionKey(item.session)),
+    [selectedSessionKeys, sessionOptions.length],
+  );
 
   const counts = useMemo(() => {
     const scoped = achievements.filter(inSelectedSession);
     const c = { all: scoped.length };
     scoped.forEach((item) => { const k = item?.category || 'Other'; c[k] = (c[k] || 0) + 1; });
     return c;
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [achievements, selectedSessionKeys, sessionOptions]);
+  }, [achievements, inSelectedSession]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -219,17 +242,15 @@ const AchievementsView = () => {
       const matchesQuery = !q || [item?.title, item?.description, item?.category].some((v) => String(v || '').toLowerCase().includes(q));
       return matchesCategory && matchesQuery && inSelectedSession(item);
     });
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [withIds, categoryFilter, query, selectedSessionKeys, sessionOptions]);
+  }, [withIds, categoryFilter, query, inSelectedSession]);
 
   // Deep link (?achievementId=…) selects that achievement; otherwise the first in view
-  const targetAchievementId = useMemo(() => new URLSearchParams(location.search).get('achievementId') || '', [location.search]);
   useEffect(() => {
     if (targetAchievementId && withIds.some((x) => x.id === targetAchievementId)) setSelectedId(targetAchievementId);
   }, [targetAchievementId, withIds]);
   useEffect(() => {
-    if (!visible.some((x) => x.id === selectedId)) setSelectedId(visible[0]?.id || '');
-  }, [visible, selectedId]);
+    setSelectedId((current) => visible.some((x) => x.id === current) ? current : visible[0]?.id || '');
+  }, [visible]);
 
   const selected = withIds.find((x) => x.id === selectedId)?.item || null;
   const certUrl = selected?.certificateUrl || '';
@@ -256,12 +277,12 @@ const AchievementsView = () => {
     ) : certUrl && isPdfUrl(certUrl) ? (
       <iframe src={certUrl} title="Certificate" className={`w-full rounded-lg border-0 ${big ? 'h-[85vh]' : 'aspect-[1.414/1]'}`} />
     ) : (
-      <GeneratedCertificate ref={big ? certBigRef : certRef} item={selected} studentName={student?.name} schoolName={String(profile?.schoolName || '').trim()} schoolLogo={String(profile?.schoolLogo || '').trim()} classTeacherName={classTeacherName} principalName={String(profile?.principalName || '').trim()} />
+      <GeneratedCertificate ref={big ? certBigRef : certRef} item={selected} studentName={student?.name} schoolName={String(profile?.schoolName || '').trim()} schoolLogo={String(profile?.schoolLogo || '').trim()} classTeacherName={(isParent && selected?.issuer) || classTeacherName} principalName={String(profile?.principalName || '').trim()} />
     )
   );
 
   return (
-    <main className="m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-[#f8f9fd] p-4 text-slate-900 shadow-sm sm:rounded-3xl sm:px-5">
+    <Container aria-label="Achievements" className="m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-[#f8f9fd] p-4 text-slate-900 shadow-sm sm:rounded-3xl sm:px-5">
       {/* Title on the left; filter + search on the right */}
       <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white"><Trophy className="h-4.5 w-4.5" /></span>
@@ -359,9 +380,9 @@ const AchievementsView = () => {
             <div className="hidden h-72 animate-pulse rounded-2xl bg-white shadow-sm lg:block" />
           </div>
         ) : error ? (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}{onRetry && <button type="button" onClick={onRetry} className="ml-3 font-semibold underline">Try again</button>}</div>
         ) : achievements.length === 0 ? (
-          <EmptyState Icon={Award} title="No achievements yet" hint="When a teacher records an achievement for you, it will appear here." />
+          <EmptyState Icon={Award} title="No achievements yet" hint={isParent ? "Achievements recorded for your child appear here." : "When a teacher records an achievement for you, it will appear here."} />
         ) : visible.length === 0 ? (
           <EmptyState Icon={CircleSlash} title="Nothing matches" hint="Try a different category or search." />
         ) : (
@@ -425,8 +446,8 @@ const AchievementsView = () => {
         )}
       </div>
 
-      {fullscreen && selected && (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-900/80 p-4" onClick={() => setFullscreen(false)}>
+      {fullscreen && selected && createPortal(
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-900/80 p-4" onClick={() => setFullscreen(false)}>
           <div className="relative w-full max-w-5xl" onClick={(e) => e.stopPropagation()}>
             <div className="absolute -top-11 right-0 flex items-center gap-2">
               <button type="button" onClick={downloadCertificate} disabled={downloading} className="inline-flex items-center gap-1 rounded-full bg-white/90 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-white disabled:opacity-50">
@@ -438,9 +459,10 @@ const AchievementsView = () => {
             </div>
             {certificateBody(true)}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
-    </main>
+    </Container>
   );
 };
 

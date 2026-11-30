@@ -290,7 +290,7 @@ const ResultsView = ({ portal = 'student', studentId = '' } = {}) => {
   const [downloadingId, setDownloadingId] = useState('');
   const [pick, setPick] = useState(null);
   const [mobileDetail, setMobileDetail] = useState(false);
-  const useResultCards = useCompactExamLayout(!isParent);
+  const useResultCards = useCompactExamLayout();
   // One bordered panel that fills the screen; the lists scroll inside it.
   const shellRef = useRef(null);
   const [shellHeight, setShellHeight] = useState(null);

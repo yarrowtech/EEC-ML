@@ -160,7 +160,7 @@ const ExamScheduleCard = ({ group, downloading, onDownload, onPractice }) => {
                 {downloading ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
                 {downloading ? 'Preparing…' : 'Download routine'}
               </button>
-              {subjects.length > 0 && (
+              {subjects.length > 0 && onPractice && (
                 <button
                   type="button"
                   aria-haspopup="dialog"
@@ -246,7 +246,10 @@ const ExamScheduleCard = ({ group, downloading, onDownload, onPractice }) => {
   );
 };
 
-const StudentExamsView = () => {
+// Other portals (e.g. parents) reuse this page: `loadGroups` returns the exam
+// groups, `pdfHeaderOverride` the school letterhead, `allowPractice` hides the
+// student-only Practice Mock.
+const StudentExamsView = ({ loadGroups = null, pdfHeaderOverride = null, allowPractice = true } = {}) => {
   const { profile } = useStudentDashboard() || {};
   const navigate = useNavigate();
   // Practice Mock = the subject's whole-subject tryout (questions from every chapter, mixed);
@@ -276,10 +279,16 @@ const StudentExamsView = () => {
 
   const load = async ({ force = false } = {}) => {
     const token = localStorage.getItem('token');
-    if (!token) { setError('Please login as student.'); setLoading(false); return; }
+    if (!token) { setError('Please login again.'); setLoading(false); return; }
     if (force) setRefreshing(true); else setLoading(true);
     setError('');
     try {
+      if (loadGroups) {
+        const list = await loadGroups({ force });
+        setGroups(Array.isArray(list) ? list : []);
+        if (force) toast.success('Exams updated');
+        return;
+      }
       const { data } = await fetchCachedJson(STUDENT_EXAMS_ENDPOINT, {
         ttlMs: STUDENT_EXAMS_CACHE_TTL_MS,
         forceRefresh: force,
@@ -332,12 +341,12 @@ const StudentExamsView = () => {
     return { total, completed, scheduled, next: upcoming[0]?.g || null };
   }, [groups]);
 
-  const pdfHeader = useMemo(() => ({
+  const pdfHeader = useMemo(() => pdfHeaderOverride || ({
     schoolName: String(profile?.schoolName || '').trim(),
     schoolAddressLine: String(profile?.schoolAddress || '').trim(),
     logoUrl: String(profile?.schoolLogo || '').trim(),
     principalName: String(profile?.principalName || '').trim(),
-  }), [profile]);
+  }), [profile, pdfHeaderOverride]);
 
   const handleDownload = async (group) => {
     try {
@@ -471,7 +480,7 @@ const StudentExamsView = () => {
                     group={activeGroup}
                     downloading={downloadingGroupId === String(activeGroup._id)}
                     onDownload={() => handleDownload(activeGroup)}
-                    onPractice={openSubjectPractice}
+                    onPractice={allowPractice ? openSubjectPractice : null}
                   />
                 </section>
               )}

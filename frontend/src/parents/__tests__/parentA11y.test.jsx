@@ -1,6 +1,6 @@
 /* global beforeEach, describe, expect, global, it, jest */
 import React from 'react';
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import '@testing-library/jest-dom';
 import { axe, toHaveNoViolations } from 'jest-axe';
@@ -78,6 +78,18 @@ const SCREENS = {
   FeesPayment,
   ParentPortal,
 };
+
+it('opens parent chat settings and applies a new theme', async () => {
+  render(<ParentChat />, { wrapper: MemoryRouter });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Chat settings' }));
+  });
+  expect(screen.getByText('Preview')).toBeInTheDocument();
+  const purple = screen.getByRole('button', { name: 'Purple' });
+  fireEvent.click(purple);
+  expect(purple).toHaveAttribute('aria-pressed', 'true');
+  expect(localStorage.getItem('parent_chat_theme')).toBe('purple');
+});
 
 describe('Parent portal accessibility (axe)', () => {
   it.each(Object.keys(SCREENS))('%s has no detectable axe violations', async (name) => {

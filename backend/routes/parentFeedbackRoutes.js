@@ -46,7 +46,7 @@ router.get('/children', authParent, async (req, res) => {
 
 // GET /api/parent/teacher-feedback/context?childId=…
 // View-only: the child's allocated teachers + window status + whether the
-// CHILD has submitted feedback for each (in the current window). Ratings and
+// CHILD has submitted feedback for each, as shown in student history. Ratings and
 // comments stay anonymous — only done / not done is exposed.
 router.get('/context', authParent, async (req, res) => {
   try {
@@ -54,33 +54,31 @@ router.get('/context', authParent, async (req, res) => {
     if (!child) return res.status(404).json({ error: 'Child not found' });
 
     const availability = await resolveTeacherFeedbackAvailability(child.schoolId);
-    const since = availability.settings.startDate ? new Date(availability.settings.startDate) : null;
     const [{ contexts }, given] = await Promise.all([
       buildTeacherFeedbackContext(child),
       TeacherFeedback.find({
         studentId: child._id,
         respondentType: { $ne: 'parent' },
-        ...(since ? { createdAt: { $gte: since } } : {}),
-      }).select('teacherId subjectId subjectName createdAt').lean(),
+      }).select('teacherId subjectId subjectName createdAt').sort({ createdAt: -1 }).lean(),
     ]);
 
-    const keyOf = (t) => `${t.teacherId}::${t.subjectId || String(t.subjectName || '').toLowerCase()}`;
-    const givenAt = new Map();
-    given.forEach((g) => {
-      const k = keyOf({ teacherId: String(g.teacherId), subjectId: g.subjectId ? String(g.subjectId) : null, subjectName: g.subjectName });
-      const prev = givenAt.get(k);
-      if (!prev || new Date(g.createdAt) > prev) givenAt.set(k, new Date(g.createdAt));
+    const subjectNameKey = (name) => String(name || '').trim().toLowerCase();
+    const teachers = contexts.map((t) => {
+      const feedback = given.find((entry) =>
+        String(entry.teacherId) === String(t.teacherId) &&
+        ((t.subjectId && entry.subjectId && String(t.subjectId) === String(entry.subjectId)) ||
+          subjectNameKey(t.subjectName) === subjectNameKey(entry.subjectName))
+      );
+      return {
+        teacherId: t.teacherId,
+        teacherName: t.teacherName,
+        teacherProfilePic: t.teacherProfilePic,
+        subjectId: t.subjectId,
+        subjectName: t.subjectName,
+        submitted: Boolean(feedback),
+        submittedAt: feedback?.createdAt || null,
+      };
     });
-
-    const teachers = contexts.map((t) => ({
-      teacherId: t.teacherId,
-      teacherName: t.teacherName,
-      teacherProfilePic: t.teacherProfilePic,
-      subjectId: t.subjectId,
-      subjectName: t.subjectName,
-      submitted: givenAt.has(keyOf(t)),
-      submittedAt: givenAt.get(keyOf(t)) || null,
-    }));
 
     return res.json({
       child: { id: child._id, name: child.name, grade: child.grade, section: child.section },

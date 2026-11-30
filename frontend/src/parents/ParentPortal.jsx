@@ -18,10 +18,10 @@ import {
   Video,
   Clock,
   ChevronLeft,
-  Menu,
   ChevronRight,
   ChevronDown,
   Home,
+  LayoutGrid,
   LogOut,
   BarChart2,
   CalendarClock,
@@ -29,7 +29,6 @@ import {
   MessageSquareHeart,
   FileBadge,
   NotebookPen,
-  CalendarDays,
   UserCircle,
   FolderOpen,
   Search,
@@ -50,11 +49,11 @@ import { readCachedNotifications, writeCachedNotifications } from '../utils/noti
 const ParentDashboard = lazy(() => import('./ParentDashboard'));
 const ChildGrowthAnalytics = lazy(() => import('./ChildGrowthAnalytics'));
 const ParentResults = lazy(() => import('./ParentResults'));
-const AttendanceReport = lazy(() => import('./AttendanceReport'));
+const AttendanceReport = lazy(() => import('./ParentAttendance'));
 const AchievementsView = lazy(() => import('./AchievementsView'));
 const HealthReport = lazy(() => import('./HealthReport'));
-const ClassRoutine = lazy(() => import('./ClassRoutine'));
-const ExamRoutine = lazy(() => import('./ExamRoutine'));
+const ClassRoutine = lazy(() => import('./ParentRoutine'));
+const ExamRoutine = lazy(() => import('./ParentExams'));
 const AdmitCardsView = lazy(() => import('../components/AdmitCardsView'));
 const HolidayList = lazy(() => import('./HolidayList'));
 const FeesPayment = lazy(() => import('./FeesPayment'));
@@ -192,12 +191,6 @@ const NAV_GROUPS = [
         path: '/parents/notices',
       },
       {
-        icon: CalendarDays,
-        label: 'School Calendar',
-        description: 'School events & important dates',
-        path: '/parents/calendar',
-      },
-      {
         icon: Sun,
         label: 'Holidays',
         description: 'School holiday list',
@@ -294,6 +287,8 @@ const BOTTOM_NAV = [
   { icon: NotebookPen, label: 'Homework', path: '/parents/homework' },
   { icon: CreditCard, label: 'Fees', path: '/parents/fees' },
 ];
+const MORE_NAV = NAV_GROUPS.flatMap(({ items }) => items)
+  .filter(({ path }) => !BOTTOM_NAV.some((item) => item.path === path));
 
 const ParentPortal = () => {
   const prefersReducedMotion = useReducedMotion();
@@ -312,7 +307,7 @@ const ParentPortal = () => {
   const hasNotifsRef = useRef(notifications.length > 0);
   const [notifError, setNotifError] = useState('');
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [footerMoreOpen, setFooterMoreOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState(() => (
     Object.fromEntries(
@@ -328,7 +323,6 @@ const ParentPortal = () => {
   const notificationsRef = useRef(null);
   const logoutDialogRef = useDialog(showLogoutConfirm, () => setShowLogoutConfirm(false));
   const notifSheetRef = useDialog(showNotifications && !isDesktop, () => setShowNotifications(false));
-  const mobileMenuRef = useDialog(mobileMenuOpen, () => setMobileMenuOpen(false));
   const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/$/, '');
   // School branding for the sidebar: tenant (subdomain) first, else the
   // school block the parent exam-schedule API already returns.
@@ -417,9 +411,9 @@ const ParentPortal = () => {
     const handleBreakpointChange = (event) => {
       setSidebarOpen(event.matches);
       setIsDesktop(event.matches);
+      setFooterMoreOpen(false);
       setProfileOpen(false);
       setShowNotifications(false);
-      setMobileMenuOpen(false);
     };
     desktopQuery.addEventListener?.('change', handleBreakpointChange);
     return () => desktopQuery.removeEventListener?.('change', handleBreakpointChange);
@@ -478,7 +472,7 @@ const ParentPortal = () => {
   }, [currentPath]);
   const goTo = (path) => {
     navigate(path);
-    setMobileMenuOpen(false);
+    setFooterMoreOpen(false);
     setShowNotifications(false);
     setProfileOpen(false);
   };
@@ -669,13 +663,7 @@ const ParentPortal = () => {
     [sectionBadges, chatUnread],
   );
 
-  // Unread items for pages only reachable from the drawer (not the footer bar).
-  const moreBadgeCount = useMemo(() => {
-    const footerPaths = new Set(BOTTOM_NAV.map(({ path }) => normalizePath(path)));
-    return NAV_GROUPS.flatMap((group) => group.items)
-      .filter((item) => !footerPaths.has(normalizePath(item.path)))
-      .reduce((sum, item) => sum + badgeFor(item.path), 0);
-  }, [badgeFor]);
+  const moreBadgeCount = MORE_NAV.reduce((sum, item) => sum + badgeFor(item.path), 0);
 
   // Visiting a section clears its badge by marking those notifications read.
   useEffect(() => {
@@ -713,6 +701,29 @@ const ParentPortal = () => {
       return ts.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
     });
   }, []);
+
+  const profilePanel = (
+    <section ref={profileRef} aria-label="Profile panel" className="absolute right-0 top-full z-50 mt-2 w-60 overflow-hidden rounded-2xl border border-violet-100 bg-white p-2 shadow-2xl">
+      <div className="flex items-center gap-3 border-b border-gray-100 px-2 pb-3 pt-1">
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-linear-to-br from-violet-600 to-violet-400 text-sm font-bold text-white">
+          {parentAvatar ? <img src={parentAvatar} alt="" className="h-full w-full object-cover" /> : initials}
+        </span>
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-bold text-gray-900">{parentName}</span>
+          <span className="block text-[11px] text-gray-500">{childrenCount ? `${childrenCount} ${wardLabel}` : 'Parent account'}</span>
+        </span>
+      </div>
+      <button type="button" onClick={() => goTo('/parents/profile')} className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-violet-50">
+        <UserCircle size={16} className="text-violet-600" /> Child Profile
+      </button>
+      <button type="button" onClick={() => goTo('/parents/documents')} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-violet-50">
+        <FolderOpen size={16} className="text-violet-600" /> Documents
+      </button>
+      <button type="button" onClick={() => { setProfileOpen(false); handleLogout(); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-red-600 transition hover:bg-red-50">
+        <LogOut size={16} /> Sign out
+      </button>
+    </section>
+  );
 
   return (
     <>
@@ -1090,26 +1101,7 @@ const ParentPortal = () => {
                   </span>
                   <ChevronDown size={14} className={`text-slate-400 transition-transform ${profileOpen ? 'rotate-180' : ''}`} />
                 </button>
-                {profileOpen && (
-                  <section ref={profileRef} aria-label="Profile panel" className="absolute right-0 top-full z-50 mt-2 w-60 overflow-hidden rounded-2xl border border-violet-100 bg-white p-2 shadow-2xl">
-                    <div className="flex items-center gap-3 border-b border-gray-100 px-2 pb-3 pt-1">
-                      <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-linear-to-br from-violet-600 to-violet-400 text-sm font-bold text-white">{initials}</span>
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm font-bold text-gray-900">{parentName}</span>
-                        <span className="block text-[11px] text-gray-500">{childrenCount ? `${childrenCount} ${wardLabel}` : 'Parent account'}</span>
-                      </span>
-                    </div>
-                    <button type="button" onClick={() => goTo('/parents/profile')} className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-violet-50">
-                      <UserCircle size={16} className="text-violet-600" /> Child Profile
-                    </button>
-                    <button type="button" onClick={() => goTo('/parents/documents')} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-violet-50">
-                      <FolderOpen size={16} className="text-violet-600" /> Documents
-                    </button>
-                    <button type="button" onClick={() => { setProfileOpen(false); handleLogout(); }} className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium text-red-600 transition hover:bg-red-50">
-                      <LogOut size={16} /> Sign out
-                    </button>
-                  </section>
-                )}
+                {profileOpen && isDesktop && profilePanel}
               </div>
             </div>
           </div>
@@ -1117,29 +1109,9 @@ const ParentPortal = () => {
 
         {/* Mobile / tablet app bar */}
         <header className="xl:hidden sticky top-0 z-40 shrink-0 border-b border-slate-200/80 bg-white/95 px-3 py-2.5 text-slate-900 shadow-[0_6px_24px_rgba(15,23,42,0.06)] backdrop-blur-xl">
-          <div className="flex min-h-11 items-center gap-2">
-            {!mobileSearchOpen && (
-            <button
-              type="button"
-              aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
-              aria-expanded={mobileMenuOpen}
-              onClick={() => {
-                setMobileMenuOpen((open) => !open);
-                setShowNotifications(false);
-              }}
-              className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-600 transition hover:bg-violet-50 hover:text-violet-600 active:scale-95"
-            >
-              <Menu className="h-5 w-5" />
-              {moreBadgeCount > 0 && (
-                <span className="absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white ring-2 ring-white">
-                  {moreBadgeCount > 9 ? '9+' : moreBadgeCount}
-                </span>
-              )}
-            </button>
-            )}
-
+          <div className="relative flex min-h-11 items-center justify-between gap-2">
             {!mobileSearchOpen ? (
-              <div className="flex w-full items-center justify-center gap-2.5">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
                 <div className="flex h-9 w-9 shrink-0 items-center justify-end overflow-hidden rounded-full">
                   {schoolBrand.logo ? (
                     <img
@@ -1151,8 +1123,8 @@ const ParentPortal = () => {
                     <Users className="h-4.5 w-4.5 text-violet-600" />
                   )}
                 </div>
-                <div className="w-full flex flex-col gap-0.5 justify-center items-center">
-                  <p className="truncate text-[15px] font-bold leading-tight text-slate-900">Parent Portal</p>
+                <div className="pointer-events-none absolute left-1/2 flex max-w-[calc(100%-14rem)] sm:max-w-[calc(100%-18rem)] -translate-x-1/2 flex-col gap-0.5 text-center">
+                  <p className="text-[15px] font-bold max-[359px]:text-xs leading-tight text-slate-900">Parent Portal</p>
                   <p className="truncate text-[10px] font-semibold tracking-wide text-violet-500">
                     {schoolInitials || schoolBrand.name || 'Your school'}
                   </p>
@@ -1223,7 +1195,7 @@ const ParentPortal = () => {
             )}
 
             <div className="flex shrink-0 items-center gap-1">
-              {mobileSearchOpen ? (
+              {mobileSearchOpen && (
                 <button
                   type="button"
                   aria-label="Close search"
@@ -1236,16 +1208,18 @@ const ParentPortal = () => {
                 >
                   <X className="h-5 w-5" />
                 </button>
-              ) : (
+              )}
+
+              {!mobileSearchOpen && (
                 <button
                   type="button"
                   aria-label="Search"
                   onClick={() => {
                     setMobileSearchOpen(true);
                     setShowNotifications(false);
-                    setMobileMenuOpen(false);
+                    setProfileOpen(false);
                   }}
-                  className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 transition hover:bg-violet-50 hover:text-violet-600 active:scale-95"
+                  className="flex h-10 w-8 shrink-0 sm:w-10 items-center justify-center rounded-xl text-slate-500 transition hover:bg-violet-50 hover:text-violet-600 active:scale-95"
                 >
                   <Search className="h-5 w-5" />
                 </button>
@@ -1258,12 +1232,12 @@ const ParentPortal = () => {
                 aria-expanded={showNotifications}
                 onClick={() => {
                   setShowNotifications((v) => !v);
-                  setMobileMenuOpen(false);
+                  setProfileOpen(false);
                   setMobileSearchOpen(false);
                   setHeaderSearch('');
                   setShowSearchResults(false);
                 }}
-                className="relative flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 transition hover:bg-violet-50 hover:text-violet-600 active:scale-95"
+                className="relative flex h-10 w-8 items-center justify-center rounded-xl text-slate-500 sm:w-10 transition hover:bg-violet-50 hover:text-violet-600 active:scale-95"
               >
                 <Bell className="h-5 w-5" />
                 {unreadCount > 0 && (
@@ -1272,6 +1246,33 @@ const ParentPortal = () => {
                   </span>
                 )}
               </button>
+              )}
+              {!mobileSearchOpen && (
+                <div className="relative" onKeyDown={(event) => {
+                  if (event.key === 'Escape' && profileOpen) {
+                    setProfileOpen(false);
+                    event.currentTarget.querySelector('[data-profile-control]')?.focus();
+                  }
+                }}>
+                  <button
+                    data-profile-control
+                    type="button"
+                    aria-label="Profile"
+                    aria-expanded={profileOpen}
+                    onClick={() => {
+                      setProfileOpen((open) => !open);
+                      setShowNotifications(false);
+                      setFooterMoreOpen(false);
+                    }}
+                    className="flex h-10 w-10 items-center justify-center gap-0.5 rounded-full text-slate-500 sm:w-auto sm:gap-1 sm:px-1 transition hover:bg-violet-50"
+                  >
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full bg-violet-100 sm:h-8 sm:w-8 text-xs font-bold text-violet-700 ring-1 ring-violet-200">
+                      {parentAvatar ? <img src={parentAvatar} alt="" className="h-full w-full object-cover" /> : initials}
+                    </span>
+                    <ChevronDown size={13} aria-hidden="true" className={`h-2.5 w-2.5 shrink-0 transition-transform sm:h-3.5 sm:w-3.5 ${profileOpen ? 'rotate-180' : ''}`} />
+                  </button>
+                  {profileOpen && !isDesktop && profilePanel}
+                </div>
               )}
             </div>
           </div>
@@ -1319,150 +1320,64 @@ const ParentPortal = () => {
           </div>
         </main>
 
-        {/* Mobile bottom navigation */}
-        <nav aria-label="Primary" className="xl:hidden shrink-0 border-t border-slate-200/80 bg-white/95 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] shadow-[0_-4px_20px_rgba(0,0,0,0.04)] backdrop-blur-md">
-          <div className="mx-auto flex max-w-md items-center justify-around">
-            {BOTTOM_NAV.map(({ icon: Icon, label, path }) => {
-              const active = isNavActive(path);
-              const badgeCount = badgeFor(path);
+        {/* Mobile and tablet bottom navigation */}
+        {footerMoreOpen && (
+          <button type="button" tabIndex={-1} aria-label="Close More navigation" onClick={() => setFooterMoreOpen(false)} className="fixed inset-0 z-40 bg-black/10 xl:hidden" />
+        )}
+        <nav aria-label="Primary" className={`relative shrink-0 border-t border-gray-100 bg-white pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(0,0,0,0.07)] xl:hidden ${footerMoreOpen ? 'z-50' : ''}`}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape' && footerMoreOpen) {
+              setFooterMoreOpen(false);
+            }
+          }}>
+          <div className="relative mx-auto flex h-16 max-w-2xl items-stretch sm:h-18">
+            {[...BOTTOM_NAV, { icon: LayoutGrid, label: 'More', path: 'more' }].map(({ icon: Icon, label, path }) => {
+              const isMore = path === 'more';
+              const active = isMore ? footerMoreOpen || MORE_NAV.some((item) => isNavActive(item.path)) : isNavActive(path);
+              const badgeCount = isMore ? moreBadgeCount : badgeFor(path);
               return (
                 <button
                   key={path}
                   type="button"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => goTo(path)}
-                  className={`flex flex-col items-center rounded-xl px-3 py-1 transition active:scale-95 ${active ? 'font-semibold text-violet-600' : 'font-medium text-slate-400'}`}
+                  aria-current={!isMore && active ? 'page' : undefined}
+                  aria-expanded={isMore ? footerMoreOpen : undefined}
+                  aria-controls={isMore && footerMoreOpen ? 'parent-footer-more' : undefined}
+                  onClick={() => isMore ? setFooterMoreOpen((open) => !open) : goTo(path)}
+                  className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1 transition-transform active:scale-90"
                 >
-                  <span className={`relative mb-0.5 flex h-8 w-8 items-center justify-center rounded-full ${active ? 'bg-violet-600 text-white' : ''}`}>
-                    <Icon className="h-5 w-5" />
+                  <span className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors sm:h-11 sm:w-11 ${active ? 'bg-violet-600 text-white shadow-sm shadow-violet-200/60' : 'text-gray-400'}`}>
+                    <Icon size={22} strokeWidth={active ? 2.3 : 1.75} className="sm:h-6 sm:w-6" aria-hidden="true" />
                     {badgeCount > 0 && (
-                      <span className="absolute -right-1 -top-1 flex h-4 min-w-[1rem] items-center justify-center rounded-full bg-violet-600 px-1 text-[10px] font-bold text-white">
-                        {badgeCount > 9 ? '9+' : badgeCount}
+                      <span className="absolute -right-1 -top-1 h-[18px] min-w-[18px] rounded-full bg-red-500 px-1 text-center text-[10px] font-bold leading-[18px] text-white shadow">
+                        {badgeCount > 99 ? '99+' : badgeCount}
                       </span>
                     )}
                   </span>
-                  <span className="text-[10px]">{label}</span>
+                  <span className={`max-w-full truncate text-[10px] leading-none sm:text-[11px] ${active ? 'font-bold text-violet-700' : 'font-semibold text-gray-400'}`}>{label}</span>
                 </button>
               );
             })}
-            <button
-              type="button"
-              aria-label="Profile"
-              aria-current={isNavActive('/parents/profile') ? 'page' : undefined}
-              onClick={() => goTo('/parents/profile')}
-              className={`flex flex-col items-center rounded-xl px-3 py-1 transition active:scale-95 ${isNavActive('/parents/profile') ? 'font-semibold text-violet-600' : 'font-medium text-slate-400'}`}
-            >
-              <span className={`relative mb-0.5 flex h-8 w-8 items-center justify-center overflow-hidden rounded-full ${isNavActive('/parents/profile') ? 'bg-violet-100 ring-2 ring-violet-200' : 'bg-slate-100'}`}>
-                {parentAvatar ? (
-                  <img src={parentAvatar} alt="" className="h-full w-full object-cover" />
-                ) : (
-                  <span className={`text-[11px] font-bold ${isNavActive('/parents/profile') ? 'text-violet-600' : 'text-slate-500'}`}>
-                    {initials}
-                  </span>
-                )}
-              </span>
-              <span className="text-[10px]">Profile</span>
-            </button>
-          </div>
-        </nav>
-
-        {/* Mobile / tablet drawer — slides in from the left: full navigation + account + logout */}
-        {mobileMenuOpen && (
-          <div className="xl:hidden fixed inset-0 z-[120]">
-            <motion.button
-              type="button"
-              aria-label="Close menu"
-              className="absolute inset-0 bg-black/40 backdrop-blur-sm"
-              onClick={() => setMobileMenuOpen(false)}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              transition={{ duration: prefersReducedMotion ? 0 : 0.15 }}
-            />
-            <motion.div
-              ref={mobileMenuRef}
-              role="dialog"
-              aria-modal="true"
-              aria-label="Menu"
-              tabIndex={-1}
-              className="absolute inset-y-0 left-0 flex h-dvh w-[85vw] max-w-xs flex-col rounded-r-3xl bg-white pb-[env(safe-area-inset-bottom)] shadow-2xl outline-none"
-              initial={{ x: prefersReducedMotion ? 0 : '-100%' }}
-              animate={{ x: 0 }}
-              exit={{ x: '-100%' }}
-              transition={{ type: 'spring', stiffness: 380, damping: 34 }}
-            >
-              <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
-                <div className="flex min-w-0 items-center gap-3">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br from-violet-600 to-violet-400 text-sm font-bold text-white">{initials}</div>
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-bold text-slate-900">{parentName}</p>
-                    <p className="text-xs text-slate-500">{childrenCount ? `${childrenCount} ${wardLabel}` : 'Parent account'}</p>
-                  </div>
-                </div>
-                <button type="button" aria-label="Close" onClick={() => setMobileMenuOpen(false)} className="rounded-full p-2 text-slate-400 hover:bg-slate-100">
-                  <X className="h-5 w-5" />
-                </button>
-              </div>
-              <nav className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-                {NAV_GROUPS.map((group) => {
-                  const isDashboard = group.heading === 'Overview';
-                  const isOpen = Boolean(openGroups[group.heading]);
-                  const groupHasActiveItem = group.items.some((item) => isNavActive(item.path));
-
-                  if (isDashboard) {
-                    const item = group.items[0];
-                    const Icon = item.icon;
-                    const active = isNavActive(item.path);
+            {footerMoreOpen && (
+              <div id="parent-footer-more" className="absolute bottom-full right-2 mb-2 w-60 max-w-[calc(100vw-1rem)] overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-xl">
+                <p className="border-b border-slate-100 px-3.5 py-2 text-[11px] font-bold uppercase tracking-wide text-violet-700">More</p>
+                <div className="max-h-[60dvh] overflow-y-auto p-1.5">
+                  {MORE_NAV.map(({ icon: Icon, label, path }) => {
+                    const active = isNavActive(path);
+                    const count = badgeFor(path);
                     return (
-                      <button key={item.path} type="button" onClick={() => goTo(item.path)} aria-current={active ? 'page' : undefined} className={`mb-1 flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition ${active ? 'bg-violet-50 text-violet-700' : 'text-slate-600 hover:bg-slate-50'}`}>
-                        <Icon className={`h-5 w-5 shrink-0 ${active ? 'text-violet-600' : 'text-slate-400'}`} />
-                        <span className="text-sm font-semibold">{item.label}</span>
+                      <button key={path} type="button" onClick={() => goTo(path)} aria-current={active ? 'page' : undefined}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm font-medium transition ${active ? 'bg-violet-50 text-violet-700' : 'text-slate-700 hover:bg-slate-50'}`}>
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white"><Icon size={16} aria-hidden="true" /></span>
+                        <span className="min-w-0 flex-1">{label}</span>
+                        {count > 0 && <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-bold text-white">{count > 99 ? '99+' : count}</span>}
                       </button>
                     );
-                  }
-
-                  const GroupIcon = group.items[0]?.icon || FolderOpen;
-                  return (
-                    <div key={group.heading} className="mb-1">
-                      <button type="button" onClick={() => toggleGroup(group.heading)} aria-expanded={isOpen} className={`flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left transition ${groupHasActiveItem ? 'bg-violet-50 text-violet-700' : 'text-slate-600 hover:bg-slate-50'}`}>
-                        <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${groupHasActiveItem ? 'bg-violet-500 text-white' : 'bg-slate-100 text-slate-400'}`}>
-                          <GroupIcon size={17} />
-                        </span>
-                        <span className="flex-1 text-sm font-semibold">{group.heading}</span>
-                        <ChevronDown size={17} className={`transition-transform ${isOpen ? 'rotate-180 text-violet-600' : 'text-slate-400'}`} />
-                      </button>
-
-                      {isOpen && (
-                        <div className="ml-5 mt-1 space-y-1 border-l border-violet-100 pl-3">
-                          {group.items.map((item) => {
-                            const Icon = item.icon;
-                            const active = isNavActive(item.path);
-                            const badgeCount = badgeFor(item.path);
-                            return (
-                              <button key={item.path} type="button" onClick={() => goTo(item.path)} aria-current={active ? 'page' : undefined} className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition ${active ? 'bg-violet-100 text-violet-700' : 'text-slate-600 hover:bg-slate-50'}`}>
-                                <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-violet-600' : 'text-slate-400'}`} />
-                                <span className={`min-w-0 flex-1 truncate text-sm ${active ? 'font-bold' : 'font-medium'}`}>{item.label}</span>
-                                {badgeCount > 0 && <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-violet-600 px-1.5 text-[10px] font-bold text-white">{badgeCount > 9 ? '9+' : badgeCount}</span>}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </nav>
-              <div className="border-t border-slate-100 px-5 py-3">
-                <button
-                  type="button"
-                  onClick={() => { setMobileMenuOpen(false); handleLogout(); }}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-red-50 py-3 text-sm font-bold text-red-600 active:scale-[0.98]"
-                >
-                  <LogOut className="h-4 w-4" /> Logout
-                </button>
+                  })}
+                </div>
               </div>
-            </motion.div>
+            )}
           </div>
-        )}
+        </nav>
 
         {/* Mobile notifications sheet */}
         {showNotifications && !isDesktop && (

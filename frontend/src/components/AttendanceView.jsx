@@ -59,7 +59,7 @@ function fmtDateLong(dateStr) {
   });
 }
 
-function normalizeStatus(value) {
+export function normalizeStatus(value) {
   return String(value || "").toLowerCase();
 }
 
@@ -274,7 +274,8 @@ function DailyTab({ records, byDate, dailyFilter, setDailyFilter }) {
   );
 }
 
-export default function AttendanceDashboard() {
+// `loader` lets other portals (e.g. parents) reuse this exact page with their own data.
+export default function AttendanceDashboard({ loader = fetchStudentAttendance } = {}) {
   const { search } = useLocation();
   const requestedFilter = new URLSearchParams(search).get("filter");
   const hasDailyFilter = requestedFilter === "present" || requestedFilter === "absent" || requestedFilter === "all";
@@ -290,13 +291,13 @@ export default function AttendanceDashboard() {
     setIsRefreshing(true);
     setLoadError("");
     try {
-      setAttendance(await fetchStudentAttendance());
+      setAttendance(await loader());
     } catch (error) {
       setLoadError(error.message || "Unable to load attendance.");
     } finally {
       setIsRefreshing(false);
     }
-  }, []);
+  }, [loader]);
 
   useEffect(() => {
     loadAttendance();

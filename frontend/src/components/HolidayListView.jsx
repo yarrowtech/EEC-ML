@@ -174,40 +174,9 @@ const HolidayListView = () => {
   const [holidays, setHolidays] = useState(() => (Array.isArray(cachedHolidays) ? cachedHolidays : []));
   const [loading, setLoading] = useState(() => !Array.isArray(cachedHolidays));
   const [error, setError] = useState('');
-  const [downloading, setDownloading] = useState(false);
-  const [activeTab, setActiveTab] = useState('Overview');
-  const [month, setMonth] = useState(() => new Date());
   const [exams, setExams] = useState(() => (Array.isArray(cachedExams) ? cachedExams : []));
   const [examsLoading, setExamsLoading] = useState(() => !Array.isArray(cachedExams));
   const [examsError, setExamsError] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-
-  const sortedHolidays = [...holidays].sort((a, b) => {
-    const aDate = toSortableDate(a.startDate || a.date);
-    const bDate = toSortableDate(b.startDate || b.date);
-    return aDate - bDate;
-  });
-
-  const today = dayTime(new Date());
-  const currentYear = new Date().getFullYear();
-  const holidayEntries = sortedHolidays.map((item) => ({
-    key: 'holiday-' + item._id,
-    name: item.name,
-    start: item.startDate || item.date,
-    end: item.endDate || item.startDate || item.date,
-    type: 'Holiday',
-  })).filter((entry) => overlapsYear(entry.start, entry.end, currentYear));
-  const examEntries = exams.filter((exam) => ['published', 'completed'].includes(String(exam.status).toLowerCase())).map((exam) => ({
-    key: 'exam-' + exam._id,
-    name: exam.name || exam.title || 'Exam',
-    start: exam.startDate,
-    end: exam.endDate || exam.startDate,
-    type: 'Exam',
-  })).filter((exam) => Number.isFinite(dayTime(exam.start)) && overlapsYear(exam.start, exam.end, currentYear));
-  const calendarEntries = [...holidayEntries, ...examEntries].sort((a, b) => toSortableDate(a.start) - toSortableDate(b.start));
-  const upcoming = calendarEntries.filter((entry) => dayTime(entry.end) >= today);
-  const activeHolidays = holidayEntries.filter((entry) => dayTime(entry.end) >= today);
-  const nextHoliday = activeHolidays.find((entry) => dayTime(entry.start) >= today) || activeHolidays[0];
 
   useEffect(() => {
     const load = async () => {
@@ -247,6 +216,55 @@ const HolidayListView = () => {
       .catch(() => setExamsError('Unable to load the exam schedule.'))
       .finally(() => setExamsLoading(false));
   }, []);
+
+  return (
+    <HolidayCalendarView
+      profile={profile}
+      holidays={holidays}
+      loading={loading}
+      error={error}
+      exams={exams}
+      examsLoading={examsLoading}
+      examsError={examsError}
+    />
+  );
+};
+
+export const HolidayCalendarView = ({
+  profile, holidays, loading, error, exams, examsLoading, examsError, isParent = false,
+}) => {
+  const Container = isParent ? 'section' : 'main';
+  const [downloading, setDownloading] = useState(false);
+  const [activeTab, setActiveTab] = useState('Overview');
+  const [month, setMonth] = useState(() => new Date());
+  const [statusFilter, setStatusFilter] = useState('all');
+
+  const sortedHolidays = [...holidays].sort((a, b) => {
+    const aDate = toSortableDate(a.startDate || a.date);
+    const bDate = toSortableDate(b.startDate || b.date);
+    return aDate - bDate;
+  });
+
+  const today = dayTime(new Date());
+  const currentYear = new Date().getFullYear();
+  const holidayEntries = sortedHolidays.map((item) => ({
+    key: 'holiday-' + item._id,
+    name: item.name,
+    start: item.startDate || item.date,
+    end: item.endDate || item.startDate || item.date,
+    type: 'Holiday',
+  })).filter((entry) => overlapsYear(entry.start, entry.end, currentYear));
+  const examEntries = exams.filter((exam) => ['published', 'completed'].includes(String(exam.status).toLowerCase())).map((exam) => ({
+    key: 'exam-' + exam._id,
+    name: exam.name || exam.title || 'Exam',
+    start: exam.startDate,
+    end: exam.endDate || exam.startDate,
+    type: 'Exam',
+  })).filter((exam) => Number.isFinite(dayTime(exam.start)) && overlapsYear(exam.start, exam.end, currentYear));
+  const calendarEntries = [...holidayEntries, ...examEntries].sort((a, b) => toSortableDate(a.start) - toSortableDate(b.start));
+  const upcoming = calendarEntries.filter((entry) => dayTime(entry.end) >= today);
+  const activeHolidays = holidayEntries.filter((entry) => dayTime(entry.end) >= today);
+  const nextHoliday = activeHolidays.find((entry) => dayTime(entry.start) >= today) || activeHolidays[0];
 
   const handleDownloadPdf = async () => {
     if (!sortedHolidays.length || downloading) return;
@@ -401,7 +419,7 @@ const HolidayListView = () => {
   const actionClass = 'inline-flex shrink-0 items-center gap-1 text-xs font-bold text-violet-700 hover:text-violet-900 sm:text-sm';
 
   return (
-    <main aria-label="School holidays" className="mx-auto flex h-full min-h-0 w-full max-w-6xl flex-1 flex-col gap-3 overflow-hidden p-3 text-slate-950 sm:p-4">
+    <Container aria-label="School holidays" className="mx-auto flex h-full min-h-0 w-full max-w-6xl flex-1 flex-col gap-3 overflow-hidden p-3 text-slate-950 sm:p-4">
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5">
         <nav aria-label="Holiday views" className="flex flex-wrap gap-1.5">
           {TABS.map(([tab, icon]) => (
@@ -511,7 +529,7 @@ const HolidayListView = () => {
           </div>
         </section>
       )}
-    </main>
+    </Container>
   );
 };
 

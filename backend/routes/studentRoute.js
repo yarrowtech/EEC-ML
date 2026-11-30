@@ -9,6 +9,7 @@ const ParentUser = require('../models/ParentUser');
 const { autoAssignFeeStructure } = require('../services/feeService');
 const Class = require('../models/Class');
 const AcademicYear = require('../models/AcademicYear');
+const buildAchievementAcademicContext = require('../utils/achievementAcademicContext');
 const PromotionHistory = require('../models/PromotionHistory');
 const Timetable = require('../models/Timetable');
 const ExamResult = require('../models/ExamResult');
@@ -1099,28 +1100,7 @@ router.get('/achievements', authStudent, async (req, res) => {
       PromotionHistory.find({ schoolId, studentIds: student._id })
         .select('fromClass fromAcademicYear toClass toAcademicYear').lean(),
     ]);
-    const activeYear = years.find((y) => y.isActive);
-    const activeSession = activeYear?.name || student.academicYear || '';
-    const classBySession = new Map();
-    promotions.forEach((p) => {
-      if (p.fromAcademicYear && p.fromClass) classBySession.set(String(p.fromAcademicYear), p.fromClass);
-      if (p.toAcademicYear && p.toClass) classBySession.set(String(p.toAcademicYear), p.toClass);
-    });
-    if (activeSession) classBySession.set(activeSession, student.grade || classBySession.get(activeSession) || '');
-    const sessionForDate = (value) => {
-      const d = new Date(value || 0);
-      if (Number.isNaN(d.getTime())) return '';
-      const hit = years.find((y) => y.startDate && y.endDate && d >= new Date(y.startDate) && d <= new Date(y.endDate));
-      if (hit) return hit.name;
-      const startYear = d.getMonth() < 3 ? d.getFullYear() - 1 : d.getFullYear(); // Apr–Mar fallback
-      return `${startYear}-${startYear + 1}`;
-    };
-
-    const achievements = (Array.isArray(student.achievements) ? student.achievements : []).map((a) => {
-      const session = sessionForDate(a?.date);
-      return { ...a, session, className: classBySession.get(session) || '' };
-    });
-    achievements.sort((a, b) => new Date(b?.date || 0) - new Date(a?.date || 0));
+    const { achievements, academicContext } = buildAchievementAcademicContext(student, years, promotions);
 
     res.json({
       student: {
@@ -1130,14 +1110,7 @@ router.get('/achievements', authStudent, async (req, res) => {
         section: student.section || '',
       },
       achievements,
-      academicContext: {
-        activeSession,
-        className: student.grade || '',
-        history: promotions.flatMap((p) => [
-          { session: p.fromAcademicYear, className: p.fromClass },
-          { session: p.toAcademicYear, className: p.toClass },
-        ]),
-      },
+      academicContext,
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Unable to load achievements' });

@@ -4,6 +4,8 @@ const ParentUser = require('../models/ParentUser');
 const { isParentLoginBlocked, PARENT_BLOCKED_MESSAGE } = require('../utils/parentArchiveSync');
 const StudentUser = require('../models/StudentUser');
 const ClassModel = require('../models/Class');
+const buildAchievementAcademicContext = require('../utils/achievementAcademicContext');
+const PromotionHistory = require('../models/PromotionHistory');
 const AcademicYear = require('../models/AcademicYear');
 const Timetable = require('../models/Timetable');
 const Room = require('../models/Room');
@@ -567,7 +569,7 @@ router.get('/children-profile', authParent, childrenProfileCache.cache, async (r
     const ids = Array.isArray(parent.childrenIds) ? parent.childrenIds : [];
     const students = ids.length
       ? await StudentUser.find({ _id: { $in: ids } })
-        .select('schoolId name username profilePic studentCodeadmissionNumber admissionDate grade section roll dob gender bloodGroup academicYear campusName fatherName fatherPhone motherName motherPhone guardianName guardianPhone guardianRelation address status isArchived')
+        .select('schoolId name username profilePic studentCode admissionNumber enrollmentNo admissionDate grade section roll dob gender bloodGroup academicYear campusName fatherName fatherPhone motherName motherPhone guardianName guardianPhone guardianRelation address status isArchived')
         .lean()
       : [];
     // School cover photo (set by the school admin in Settings) for the
@@ -594,7 +596,9 @@ router.get('/children-profile', authParent, childrenProfileCache.cache, async (r
         name: s.name || '',
         photo: s.profilePic || '',
         studentCode: s.studentCode || s.username || '',
-        admissionNumber: s.admissionNumber || '',
+        admissionNumber: [s.admissionNumber, s.enrollmentNo, s.studentCode]
+          .map((value) => String(value ?? '').trim())
+          .find(Boolean) || '',
         admissionDate: s.admissionDate || null,
         grade: s.grade || '',
         section: s.section || '',
@@ -1061,7 +1065,7 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
         ...studentFilter,
         _id: { $in: parent.childrenIds },
       })
-        .select('name grade section studentCode roll admissionNumber username profilePic achievements')
+        .select('name grade section studentCode roll admissionNumber username profilePic academicYear achievements')
         .lean();
     }
 
@@ -1073,7 +1077,7 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
           ...studentFilter,
           name: { $in: validNames },
         })
-          .select('name grade section studentCode roll admissionNumber username profilePic achievements')
+          .select('name grade section studentCode roll admissionNumber username profilePic academicYear achievements')
           .lean();
       }
     }
@@ -1088,7 +1092,7 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
           { guardianName: parent.name }
         ]
       })
-        .select('name grade section studentCode roll admissionNumber username profilePic achievements')
+        .select('name grade section studentCode roll admissionNumber username profilePic academicYear achievements')
         .lean();
     }
 
@@ -1096,11 +1100,27 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
       console.log(`[parent-achievements] No children found for parent ${parent._id} (${parent.name})`);
     }
 
+    const [years, promotions] = students.length ? await Promise.all([
+      AcademicYear.find({ schoolId }).select('name startDate endDate isActive').lean(),
+      PromotionHistory.find({ schoolId, studentIds: { $in: students.map((student) => student._id) } })
+        .select('studentIds fromClass fromAcademicYear toClass toAcademicYear').lean(),
+    ]) : [[], []];
+    const promotionsByStudent = new Map();
+    for (const promotion of promotions) {
+      for (const studentId of promotion.studentIds) {
+        const key = String(studentId);
+        const history = promotionsByStudent.get(key) || [];
+        history.push(promotion);
+        promotionsByStudent.set(key, history);
+      }
+    }
+
     const childrenAchievements = await Promise.all(students.map(async (student) => {
       const teacher = await findClassTeacherForStudent({ student, schoolId });
       const teacherName = String(teacher?.name || '').trim();
-      const achievements = (Array.isArray(student.achievements) ? student.achievements : [])
-        .map((achievement) => withTeacherIssuer({ achievement, teacherName }));
+      const { achievements, academicContext } = buildAchievementAcademicContext(
+        student, years, promotionsByStudent.get(String(student._id)) || []
+      );
 
       return {
         studentId: student._id,
@@ -1112,7 +1132,8 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
         grade: student.grade || '',
         section: student.section || '',
         classTeacher: teacherName,
-        achievements,
+        academicContext,
+        achievements: achievements.map((achievement) => withTeacherIssuer({ achievement, teacherName })),
       };
     }));
 

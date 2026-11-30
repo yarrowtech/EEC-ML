@@ -218,7 +218,7 @@ const buildReportCards = async ({
     ...(scopedExamIds ? { examId: { $in: scopedExamIds } } : {}),
     ...(includeUnpublished ? {} : { published: true }),
   })
-    .populate('examId', 'title subject term date marks grade section classId sectionId')
+    .populate('examId', 'title subject term date marks grade section classId sectionId groupId')
     .sort({ createdAt: -1 })
     .lean();
 
@@ -294,6 +294,7 @@ const buildReportCards = async ({
       subjectMap.set(subjectName, existing);
 
       examItems.push({
+        examGroupId: exam.groupId || null,
         examName: exam.title || 'Exam',
         subject: subjectName,
         term: exam.term || '',

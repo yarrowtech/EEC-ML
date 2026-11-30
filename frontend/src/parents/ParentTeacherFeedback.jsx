@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
-  BookOpen, CalendarCheck2, CalendarDays, Check, ChevronRight, Clock3, Lock, MessageSquareMore, RefreshCw,
+  BookOpen, CalendarCheck2, CalendarDays, Check, Clock3, Lock, MessageSquareMore, RefreshCw,
 } from 'lucide-react';
 import Loading from './Loading';
 import { EmptyState, ErrorState } from './StateBlock';
@@ -104,19 +104,19 @@ const ParentTeacherFeedback = () => {
   const done = teachers.filter((t) => t.submitted).length;
   const pct = total ? Math.round((done / total) * 100) : 0;
   const win = data?.feedbackWindow;
+  const feedbackStarted = win?.isOpen || win?.reason === 'feedback_closed';
   const childName = data?.child?.name || selectedChild?.name || 'Your child';
   const visible = teachers.filter((t) => (filter === 'done' ? t.submitted : filter === 'pending' ? !t.submitted : true));
 
   let banner = null;
   if (win?.isOpen) banner = { tone: 'emerald', Icon: CalendarCheck2, title: 'Feedback portal is open', text: `Open until ${formatDate(win.endDate)}` };
-  else if (win?.reason === 'feedback_not_started') banner = { tone: 'amber', Icon: Clock3, title: 'Feedback portal opens soon', text: win.message };
   else if (win) banner = { tone: 'slate', Icon: Lock, title: 'Feedback portal is closed', text: win.message || 'The school has not opened teacher feedback.' };
 
 
   const tabs = [['all', `All (${total})`], ['pending', `Pending (${total - done})`], ['done', `Given (${done})`]];
 
   return (
-    <motion.div variants={PAGE_MOTION} initial="hidden" animate="show" className="space-y-3 p-3 sm:p-4 md:p-5">
+    <motion.div variants={PAGE_MOTION} initial="hidden" animate="show" className="flex min-h-full flex-col gap-3 p-3 sm:p-4 md:p-5">
       {/* Header + child selector (top right) */}
       <motion.header variants={RISE} className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -148,6 +148,12 @@ const ParentTeacherFeedback = () => {
         <Loading />
       ) : !children.length ? (
         <EmptyState title="No children linked" hint="Contact the school to link your child to this account." />
+      ) : !feedbackStarted ? (
+        <motion.section variants={RISE} className={`${CARD} flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center`}>
+          <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-100 text-amber-800"><Clock3 size={26} aria-hidden="true" /></span>
+          <h2 className="text-xl font-bold text-[#0b1446]">Feedback not started</h2>
+          <p className="text-sm text-slate-600">{win?.message || 'The school has not opened teacher feedback yet.'}</p>
+        </motion.section>
       ) : (
         <>
           <motion.div variants={RISE} className="grid gap-3 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]">
@@ -248,13 +254,12 @@ const ParentTeacherFeedback = () => {
                       </div>
                       {t.submitted ? (
                         <span className="flex shrink-0 flex-col items-center">
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-3 py-0.5 text-[11px] font-medium text-emerald-700"><Check size={13} /> Given</span>
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-700 px-3 py-0.5 text-[11px] font-medium text-white"><Check size={13} /> Given</span>
                           {t.submittedAt && <span className="mt-0.5 text-[11px] text-slate-500">{formatDate(t.submittedAt)}</span>}
                         </span>
                       ) : (
                         <span className="shrink-0 rounded-full bg-rose-50 px-3 py-0.5 text-[11px] font-medium text-rose-500">Pending</span>
                       )}
-                      {/* <ChevronRight size={16} aria-hidden="true" className="shrink-0 text-slate-500" /> */}
                     </motion.article>
                   );
                 })}

@@ -36,7 +36,7 @@ const getSubjectStyle = (name) => {
 
 const TODAY_KEYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 
-const ROUTINE_CACHE_KEY = 'studentRoutineCacheV1';
+const STUDENT_ROUTINE_CACHE_KEY = 'studentRoutineCacheV1';
 const ROUTINE_CACHE_TTL_MS = 10 * 60 * 1000;
 const ROUTINE_FETCH_CACHE_TTL_MS = 2 * 60 * 1000;
 
@@ -222,8 +222,13 @@ const matchesCredential = (entryValues, credentialValues) => {
   );
 };
 
-const RoutineView = () => {
-  const { profile } = useStudentDashboard();
+// Other portals (e.g. parents) reuse this page: `loadSchedule` returns the raw
+// day → periods schedule, `profileOverride` supplies class/section/school for the
+// header and PDF, and `cacheKey` keeps each child's copy separate.
+const RoutineView = ({ loadSchedule = null, profileOverride = null, cacheKey = null } = {}) => {
+  const dashboardContext = useStudentDashboard();
+  const profile = profileOverride || dashboardContext?.profile;
+  const ROUTINE_CACHE_KEY = cacheKey || STUDENT_ROUTINE_CACHE_KEY;
   const [schedule, setSchedule] = useState({});
   const [selectedDay, setSelectedDay] = useState(dayOrder[0]);
   const [loading, setLoading] = useState(true);
@@ -246,6 +251,17 @@ const RoutineView = () => {
 
       console.groupCollapsed('[Student Routine View] Fetching schedule...');
       console.log('Student Profile:', profile);
+
+      if (loadSchedule) {
+        const normalizedExternal = normalizeSchedule(await loadSchedule({ forceRefresh }));
+        const nowExternal = new Date();
+        setSchedule(hasScheduleEntries(normalizedExternal) ? normalizedExternal : {});
+        setLastUpdated(nowExternal);
+        if (!hasScheduleEntries(normalizedExternal)) setError('No routine has been assigned yet for this class/section.');
+        else writeCacheEntry(ROUTINE_CACHE_KEY, { schedule: normalizedExternal, lastUpdated: nowExternal.toISOString() }, ROUTINE_CACHE_TTL_MS);
+        console.groupEnd();
+        return;
+      }
 
       const token = localStorage.getItem('token');
       const userType = localStorage.getItem('userType');
@@ -380,7 +396,7 @@ const RoutineView = () => {
       if (silent) setSilentRefreshing(false);
       else setLoading(false);
     }
-  }, [profile]);
+  }, [profile, loadSchedule, ROUTINE_CACHE_KEY]);
 
   useEffect(() => {
     const cachedEntry = readCacheEntry(ROUTINE_CACHE_KEY);
@@ -393,7 +409,7 @@ const RoutineView = () => {
       setLoading(false);
     }
     fetchSchedule({ silent: Boolean(cachedEntry?.data?.schedule), forceRefresh: false });
-  }, [fetchSchedule]);
+  }, [fetchSchedule, ROUTINE_CACHE_KEY]);
 
   const studentClassValues = useMemo(
     () =>

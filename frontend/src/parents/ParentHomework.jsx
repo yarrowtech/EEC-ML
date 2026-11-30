@@ -5,9 +5,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertCircle,
   BookOpen,
-  Calculator,
   CalendarCheck,
-  CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -17,15 +15,10 @@ import {
   ExternalLink,
   FileCheck2,
   FileText,
-  Globe2,
-  Languages,
-  Leaf,
   ListChecks,
-  Monitor,
-  Music,
-  Palette,
   Search,
   X,
+  Filter,
 } from 'lucide-react';
 import { parentApiJson } from './parentApi';
 import useParentChildren from './useParentChildren';
@@ -74,11 +67,11 @@ const openAttachmentInTab = async (url) => {
 const startOfToday = () => new Date(new Date().toDateString());
 
 const STATUS = {
-  not_submitted: { label: 'Pending', Icon: Clock, cls: 'bg-amber-50 text-amber-600' },
-  overdue: { label: 'Overdue', Icon: AlertCircle, cls: 'bg-red-50 text-red-600' },
-  submitted: { label: 'Submitted', Icon: CheckCircle2, cls: 'bg-green-50 text-green-700' },
-  late: { label: 'Submitted late', Icon: Clock, cls: 'bg-orange-50 text-orange-500' },
-  graded: { label: 'Checked', Icon: CheckCircle2, cls: 'bg-violet-50 text-violet-700' },
+  not_submitted: { label: 'Pending', Icon: Clock, cls: 'bg-amber-500 text-white' },
+  overdue: { label: 'Overdue', Icon: AlertCircle, cls: 'bg-red-600 text-white' },
+  submitted: { label: 'Submitted', Icon: CheckCircle2, cls: 'bg-green-600 text-white' },
+  late: { label: 'Submitted late', Icon: Clock, cls: 'bg-orange-500 text-white' },
+  graded: { label: 'Checked', Icon: CheckCircle2, cls: 'bg-violet-600 text-white' },
 };
 const statusKey = (a) => {
   const s = a?.submissionStatus || 'not_submitted';
@@ -86,20 +79,6 @@ const statusKey = (a) => {
   return STATUS[s] ? s : 'not_submitted';
 };
 const bucketOf = (k) => (k === 'not_submitted' || k === 'overdue' ? 'pending' : k === 'graded' ? 'checked' : 'submitted');
-
-// Subject → icon + tint, like the design (computer = monitor, science = leaf…).
-const subjectStyle = (name) => {
-  const s = String(name).toLowerCase();
-  if (/computer|ict|coding/.test(s)) return { Icon: Monitor, cls: 'bg-blue-50 text-blue-600' };
-  if (/science|evs|biology|chemistry|physics/.test(s)) return { Icon: Leaf, cls: 'bg-green-50 text-green-600' };
-  if (/math/.test(s)) return { Icon: Calculator, cls: 'bg-violet-50 text-violet-600' };
-  if (/bengali|bangla|hindi|sanskrit|language/.test(s)) return { Icon: BookOpen, cls: 'bg-red-50 text-red-500' };
-  if (/english/.test(s)) return { Icon: Languages, cls: 'bg-sky-50 text-sky-600' };
-  if (/history|geography|social|civics/.test(s)) return { Icon: Globe2, cls: 'bg-amber-50 text-amber-600' };
-  if (/art|drawing|craft/.test(s)) return { Icon: Palette, cls: 'bg-pink-50 text-pink-500' };
-  if (/music/.test(s)) return { Icon: Music, cls: 'bg-indigo-50 text-indigo-500' };
-  return { Icon: FileText, cls: 'bg-slate-100 text-slate-600' };
-};
 
 const FILTERS = [
   { key: 'all', label: 'All' },
@@ -147,6 +126,17 @@ const ParentHomework = () => {
   const [search, setSearch] = useState('');
   const [sort, setSort] = useState('due-desc');
   const [open, setOpen] = useState(null);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const filterRef = useRef(null);
+  useEffect(() => {
+    if (!filterOpen) return undefined;
+    const onDown = (e) => { if (filterRef.current && !filterRef.current.contains(e.target)) setFilterOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setFilterOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [filterOpen]);
 
   const load = useCallback(async () => {
     if (!selected?.id) { setItems([]); return; }
@@ -168,26 +158,6 @@ const ParentHomework = () => {
 
   useEffect(() => { load(); }, [load]);
 
-
-  // Filter pill strip: arrows scroll it and dim at either end.
-  const pillsRef = useRef(null);
-  const [pillScroll, setPillScroll] = useState({ left: false, right: false });
-  const updatePillScroll = useCallback(() => {
-    const el = pillsRef.current;
-    if (!el) return;
-    setPillScroll({ left: el.scrollLeft > 4, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 4 });
-  }, []);
-  useEffect(() => {
-    updatePillScroll();
-    window.addEventListener('resize', updatePillScroll);
-    return () => window.removeEventListener('resize', updatePillScroll);
-  }, [updatePillScroll]);
-  // Pill widths change once counts load — re-check which arrows to show.
-  useEffect(() => { updatePillScroll(); }, [items, updatePillScroll]);
-  const scrollPills = (dir) => {
-    const el = pillsRef.current;
-    if (el) el.scrollBy({ left: dir * Math.max(140, el.clientWidth * 0.6), behavior: 'smooth' });
-  };
 
   const ROW_H = 60;
   const HEAD_H = 44;
@@ -291,82 +261,87 @@ const ParentHomework = () => {
 
       {/* ── Filters + list ── */}
       <motion.section variants={RISE} className="flex min-h-0 flex-col rounded-2xl border border-slate-100 bg-white p-3 shadow-[0_2px_12px_rgba(15,23,42,0.04)] sm:p-4 lg:flex-1">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={() => scrollPills(-1)}
-            aria-label="Scroll filters left"
-            className={`h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 ${pillScroll.left ? 'flex' : 'hidden'}`}
-          >
-            <ChevronLeft size={17} />
-          </button>
-          <div ref={pillsRef} onScroll={updatePillScroll} className="flex min-w-0 flex-1 gap-2 overflow-x-auto scroll-smooth py-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {FILTERS.map((f) => {
-              const active = filter === f.key;
-              return (
-                <button
-                  key={f.key}
-                  type="button"
-                  onClick={() => setFilter(f.key)}
-                  className={`inline-flex shrink-0 items-center gap-2 rounded-full border px-5 py-2 text-sm font-semibold transition ${
-                    active ? 'border-blue-600 bg-blue-600 text-white shadow-sm' : 'border-slate-200 bg-white text-slate-800 hover:bg-slate-50'
-                  }`}
-                >
-                  {f.dot
-                    ? <span className={`h-3 w-3 rounded-full ${f.dot}`} />
-                    : <ListChecks size={15} />}
-                  {f.label} ({counts[f.key] || 0})
-                </button>
-              );
-            })}
-          </div>
-          <button
-            type="button"
-            onClick={() => scrollPills(1)}
-            aria-label="Scroll filters right"
-            className={`h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm transition hover:bg-slate-50 ${pillScroll.right ? 'flex' : 'hidden'}`}
-          >
-            <ChevronRight size={17} />
-          </button>
-          </div>
-          <div className="flex flex-col gap-2 sm:flex-row">
-            <div className="relative sm:w-60">
+        {/* Search → filter (status) → due date sort */}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {searchOpen ? (
+            <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
               <Search size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
+                autoFocus
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Escape') { setSearch(''); setSearchOpen(false); } }}
                 placeholder="Search homework..."
-                className="w-full rounded-lg border border-slate-200 py-2.5 pl-10 pr-3 text-sm outline-none focus:border-violet-300 focus:ring-2 focus:ring-violet-100"
+                aria-label="Search homework"
+                className="w-full rounded-full border border-slate-200 py-2 pl-10 pr-9 text-sm outline-none focus:border-violet-300 focus:ring-2 focus:ring-violet-100"
               />
+              <button type="button" onClick={() => { setSearch(''); setSearchOpen(false); }} aria-label="Close search" className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:text-slate-600"><X size={15} /></button>
             </div>
-            <div className="relative">
-              <select
-                value={sort}
-                onChange={(e) => setSort(e.target.value)}
-                className="w-full appearance-none rounded-lg border border-slate-200 bg-white py-2.5 pl-3.5 pr-10 text-sm font-medium text-slate-800 outline-none focus:border-violet-300 sm:w-48"
-              >
-                {SORTS.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
-              </select>
-              <ChevronDown size={16} className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-            </div>
+          ) : (
+            <button type="button" onClick={() => setSearchOpen(true)} aria-label="Search homework" title="Search" className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50">
+              <Search size={16} />
+            </button>
+          )}
+          <div ref={filterRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setFilterOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={filterOpen}
+              aria-label="Filter homework"
+              title="Filter"
+              className={`relative grid h-9 w-9 place-items-center rounded-full border shadow-sm transition ${filterOpen || filter !== 'all' ? 'border-blue-300 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
+            >
+              <Filter size={16} />
+              {filter !== 'all' && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-blue-600" />}
+            </button>
+            {filterOpen && (
+              <div role="menu" aria-label="Homework status" className="absolute right-0 top-full z-30 mt-2 w-52 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                {FILTERS.map((f) => {
+                  const active = filter === f.key;
+                  return (
+                    <button
+                      key={f.key}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => { setFilter(f.key); setFilterOpen(false); }}
+                      className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-sm font-semibold transition ${active ? 'bg-blue-600 text-white' : 'text-slate-700 hover:bg-slate-50'}`}
+                    >
+                      {f.dot ? <span className={`h-2.5 w-2.5 rounded-full ${active ? 'bg-white' : f.dot}`} /> : <ListChecks size={15} />}
+                      <span className="flex-1">{f.label}</span>
+                      <span className={`rounded-full px-1.5 text-[11px] ${active ? 'bg-white/25' : 'bg-slate-100 text-slate-500'}`}>{counts[f.key] || 0}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <div className="relative">
+            <select
+              value={sort}
+              onChange={(e) => setSort(e.target.value)}
+              aria-label="Sort by due date"
+              className="w-full appearance-none rounded-full border border-slate-200 bg-white py-2 pl-3.5 pr-9 text-sm font-medium text-slate-800 outline-none focus:border-violet-300 sm:w-48"
+            >
+              {SORTS.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+            </select>
+            <ChevronDown size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-500" />
           </div>
         </div>
 
         <div ref={tableBoxRef} className="mt-3 min-h-0 flex-1 overflow-auto overscroll-contain rounded-xl border border-slate-100">
-          <table className="w-full min-w-190 table-fixed text-sm">
+          <table className="w-full min-w-[34rem] table-fixed text-sm">
             <colgroup>
-              <col className="w-[13rem]" />
+              <col className="w-[8.5rem] lg:w-[13rem]" />
               <col />
-              <col className="w-[9.5rem]" />
-              <col className="w-[9.5rem]" />
-              <col className="w-[9.5rem]" />
+              <col className="w-[7.5rem] lg:w-[9.5rem]" />
+              <col className="w-[8.5rem] lg:w-[9.5rem]" />
             </colgroup>
             <thead>
               <tr className="sticky top-0 z-10 h-11 bg-slate-50 text-left text-xs font-semibold uppercase tracking-wide text-slate-500">
                 <th className="px-4">Subject</th>
                 <th className="px-4">Homework</th>
-                <th className="px-4">Assigned</th>
                 <th className="px-4">Due</th>
                 <th className="px-4">Status</th>
               </tr>
@@ -374,14 +349,14 @@ const ParentHomework = () => {
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 Array.from({ length: pageSize }).map((_, i) => (
-                  <tr key={i} style={{ height: ROW_H }}><td colSpan={5} className="px-4"><div className="h-8 animate-pulse rounded-lg bg-slate-100" /></td></tr>
+                  <tr key={i} style={{ height: ROW_H }}><td colSpan={4} className="px-4"><div className="h-8 animate-pulse rounded-lg bg-slate-100" /></td></tr>
                 ))
               ) : error ? (
-                <tr><td colSpan={5} className="px-4 py-10 text-center text-sm text-red-600">
+                <tr><td colSpan={4} className="px-4 py-10 text-center text-sm text-red-600">
                   {error} <button type="button" onClick={load} className="ml-2 font-semibold underline">Try again</button>
                 </td></tr>
               ) : pageItems.length === 0 ? (
-                <tr><td colSpan={5} className="px-4 py-12 text-center">
+                <tr><td colSpan={4} className="px-4 py-12 text-center">
                   <BookOpen size={30} className="mx-auto text-slate-300" />
                   <p className="mt-2 text-sm font-semibold text-slate-600">No homework here</p>
                   <p className="text-xs text-slate-400">{items.length ? 'Try another filter or search.' : 'Homework assigned by teachers will appear here.'}</p>
@@ -390,7 +365,6 @@ const ParentHomework = () => {
                 const k = statusKey(a);
                 const st = STATUS[k];
                 const subj = subjectOf(a);
-                const sty = subjectStyle(subj);
                 const dueRed = k === 'overdue' || k === 'late';
                 return (
                   <motion.tr
@@ -408,16 +382,11 @@ const ParentHomework = () => {
                   >
                     <td className="px-4">
                       <div className="flex items-center gap-3">
-                        <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${sty.cls}`}><sty.Icon size={19} /></span>
                         <span className="truncate font-medium text-slate-800" title={subj}>{subj}</span>
                       </div>
                     </td>
                     <td className="px-4">
                       <p className="truncate font-bold text-slate-900" title={a.title}>{a.title || 'Homework'}</p>
-                      {a.description ? <p className="truncate text-xs text-slate-500" title={a.description}>{a.description}</p> : null}
-                    </td>
-                    <td className="px-4 text-slate-600">
-                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><CalendarDays size={14} className="text-slate-400" />{fmt(a.createdAt)}</span>
                     </td>
                     <td className={`px-4 ${dueRed ? 'text-red-600' : 'text-slate-600'}`}>
                       <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><CalendarCheck size={14} className={dueRed ? 'text-red-500' : 'text-slate-400'} />{fmt(a.dueDate)}</span>
@@ -478,7 +447,6 @@ const ParentHomework = () => {
               </div>
               <div className="space-y-4 px-5 py-4 text-sm">
                 <div className="grid grid-cols-2 gap-3">
-                  <div><p className="text-xs text-slate-500">Assigned</p><p className="font-semibold text-slate-800">{fmt(open.createdAt)}</p></div>
                   <div><p className="text-xs text-slate-500">Due</p><p className="font-semibold text-slate-800">{fmt(open.dueDate)}</p></div>
                   <div><p className="text-xs text-slate-500">Teacher</p><p className="font-semibold text-slate-800">{open.teacherId?.name || '—'}</p></div>
                   <div><p className="text-xs text-slate-500">Status</p><p className="font-semibold text-slate-800">{STATUS[statusKey(open)].label}</p></div>

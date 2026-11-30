@@ -18,7 +18,7 @@ describe('student published results', () => {
     localStorage.setItem('token', 'student-token');
     localStorage.setItem('userType', 'Student');
     global.fetch = jest.fn((url) => {
-      if (String(url).includes('/api/student/auth/results')) {
+      if (String(url).includes('/api/student/auth/results') || String(url).includes('/api/parent/results/assignments?studentId=child-1')) {
         return jsonResponse({
           results: [{
             _id: 'submission-1',
@@ -87,7 +87,14 @@ describe('student published results', () => {
     });
   });
 
-  test('opens exam scorecards and displays assignment marks in a table on compact screens', async () => {
+  test.each([
+    ['student', '/student/results', '/api/exam/results/me', {}],
+    ['parent', '/parents/academic', '/api/parent/results/exams?studentId=child-1', { portal: 'parent', studentId: 'child-1' }],
+  ])('opens %s exam scorecards and displays assignment marks on compact screens', async (portal, path, examEndpoint, props) => {
+    if (portal === 'parent') {
+      localStorage.setItem('token', 'parent-token');
+      localStorage.setItem('userType', 'Parent');
+    }
     const originalMatchMedia = window.matchMedia;
     window.matchMedia = jest.fn(() => ({
       matches: true,
@@ -95,7 +102,7 @@ describe('student published results', () => {
       removeEventListener: jest.fn(),
     }));
     const fetchOtherResults = global.fetch.getMockImplementation();
-    global.fetch.mockImplementation((url, options) => String(url).includes('/api/exam/results/me')
+    global.fetch.mockImplementation((url, options) => String(url).includes(examEndpoint)
       ? jsonResponse({ academicContext: { activeSession: '2026-2027', className: '5' }, data: [{
         _id: 'result-1',
         examId: { _id: 'exam-1', groupId: 'group-1', term: 'Final', subject: 'Computer', marks: 100, date: '2026-11-18T12:00:00Z' },
@@ -106,7 +113,7 @@ describe('student published results', () => {
       : fetchOtherResults(url, options));
 
     try {
-      render(<MemoryRouter initialEntries={['/student/results']}><ResultsView /></MemoryRouter>);
+      render(<MemoryRouter initialEntries={[path]}><ResultsView {...props} /></MemoryRouter>);
       const exam = await screen.findByRole('button', { name: /Final/ });
       expect(screen.queryByRole('article')).not.toBeInTheDocument();
       fireEvent.click(exam);
