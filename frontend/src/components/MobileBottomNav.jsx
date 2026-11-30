@@ -6,6 +6,7 @@ import {
   ClipboardCheck, FlaskConical, LayoutGrid, Star, Video, AlertOctagon, Activity, Trophy, CalendarClock,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { motion as Motion, AnimatePresence } from 'framer-motion';
 import { AUTH_NOTICE, logoutAndRedirect } from '../utils/authSession';
 import { useStudentDashboard } from './StudentDashboardContext';
 import ConfirmDialog from './ConfirmDialog';
@@ -139,78 +140,9 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
         confirmLabel="Logout"
       />
 
-      {/* ── Sub-menu overlay ─────────────────────────────────────────────── */}
-      {openMenu && currentMenu && (
-        <>
-          {/* Backdrop */}
-          <div
-            className="fixed inset-0 bg-black/40 z-40 lg:hidden"
-            onClick={() => setOpenMenu(null)}
-          />
-
-          {/* Slide-up panel */}
-          <div className={`fixed bottom-16 left-2 right-2 sm:bottom-[4.75rem] sm:left-0 sm:right-0 sm:mx-auto z-50 lg:hidden bg-white rounded-3xl shadow-2xl overflow-hidden animate-slide-up-panel ${openMenu === 'more' ? 'sm:w-[34rem]' : 'sm:w-96'}`}>
-            {/* Coloured header */}
-            <div className={`bg-linear-to-r ${currentMenu.gradient} px-5 py-3.5 flex items-center justify-between`}>
-              <span className="text-white font-bold text-base tracking-wide">
-                {currentMenu.title}
-              </span>
-              <button
-                onClick={() => setOpenMenu(null)}
-                className="w-7 h-7 rounded-full bg-white/25 flex items-center justify-center active:scale-90 transition-transform"
-              >
-                <X size={15} className="text-white" />
-              </button>
-            </div>
-
-            {/* App-icon card grid */}
-            <div className={`p-4 sm:p-5 grid grid-cols-3 gap-3 sm:gap-4 max-h-[70vh] overflow-y-auto ${openMenu === 'more' ? 'sm:grid-cols-4' : ''}`}>
-              {currentMenu.items.map((item, idx) => {
-                const Icon = item.icon;
-                const iconColor = item.action === 'logout' ? 'bg-red-500' : ICON_PALETTE[idx % ICON_PALETTE.length];
-                const isActive =
-                  activeView === item.id || activeView.startsWith(`${item.id}-`);
-                const notificationCount = item.action === 'logout' ? 0 : getModuleCount(item.id);
-
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => handleCardPress(item)}
-                    className={`flex flex-col items-center gap-2 p-3 rounded-2xl transition-all active:scale-90 ${
-                      isActive
-                        ? 'bg-violet-50 ring-2 ring-violet-400'
-                        : 'bg-gray-50 active:bg-gray-100'
-                    }`}
-                  >
-                    {/* iOS-style app icon */}
-                    <div
-                      className={`relative rounded-full ${iconColor} flex items-center justify-center shadow-md w-13 h-13 sm:w-15 sm:h-15`}
-                    >
-                      <Icon size={24} className="text-white sm:w-7 sm:h-7" strokeWidth={1.8} />
-                      {notificationCount > 0 && (
-                        <span className="absolute -right-1.5 -top-1.5 flex min-h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-red-500 px-1 text-[10px] font-bold leading-none text-white shadow" title={`${notificationCount} unread item${notificationCount === 1 ? '' : 's'}`}>
-                          {notificationCount > 99 ? '99+' : notificationCount}
-                        </span>
-                      )}
-                    </div>
-
-                    <span
-                      className={`text-[11px] sm:text-xs font-semibold text-center leading-tight ${
-                        isActive ? 'text-violet-700' : 'text-gray-700'
-                      }`}
-                    >
-                      {item.name}
-                    </span>
-
-                    <span className="text-[9px] sm:text-[10px] text-gray-400 leading-none">
-                      {item.desc}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </>
+      {/* Tap-outside layer for the tab pop-up menus */}
+      {openMenu && currentMenu && activeView !== 'assignments-journal' && (
+        <div className="fixed inset-0 z-40 bg-black/10 lg:hidden" onClick={() => setOpenMenu(null)} />
       )}
 
       {/* ── Profile pop-up (Profile / Logout), like the teacher portal ── */}
@@ -265,8 +197,12 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
         ) : (
           /* Default Navigation */
           <div className="flex items-stretch h-16 sm:h-18 max-w-2xl mx-auto">
-            {navItems.map((item) => {
+            {navItems.map((item, tabIdx) => {
               const Icon = item.icon;
+              const menuOpen = Boolean(item.subMenu) && openMenu === item.subMenu;
+              const menu = item.subMenu ? subMenus[item.subMenu] : null;
+              // first tab opens to the right, last to the left, others centred over the tab
+              const align = tabIdx === 0 ? 'left-1 origin-bottom-left' : tabIdx === navItems.length - 1 ? 'right-1 origin-bottom-right' : 'left-1/2 -translate-x-1/2 origin-bottom';
               const notificationCount = item.subMenu
                 ? subMenus[item.subMenu].items.reduce((total, child) => total + getModuleCount(child.id), 0)
                 : getModuleCount(item.id);
@@ -280,10 +216,54 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
                 : activeView === item.id;
 
               return (
+                <div key={item.id} className="relative flex min-w-0 flex-1">
+                <AnimatePresence>
+                  {menuOpen && menu && (
+                    <div className={`absolute bottom-full z-50 mb-2 ${align}`}>
+                    <Motion.div
+                      initial={{ opacity: 0, y: 10, scale: 0.92 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 10, scale: 0.92 }}
+                      transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                      role="menu"
+                      aria-label={menu.title}
+                      className="w-60 max-w-[calc(100vw-1rem)] overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-[0_16px_40px_-16px_rgba(15,23,42,0.3),0_4px_12px_rgba(15,23,42,0.08)]"
+                    >
+                      <p className="border-b border-slate-100 px-3.5 py-2 text-[11px] font-bold uppercase tracking-wide text-violet-700">{menu.title}</p>
+                      <div className="max-h-[60vh] overflow-y-auto p-1.5">
+                        {menu.items.map((child, idx) => {
+                          const ChildIcon = child.icon;
+                          const childActive = activeView === child.id || activeView.startsWith(`${child.id}-`);
+                          const count = child.action === 'logout' ? 0 : getModuleCount(child.id);
+                          return (
+                            <button
+                              key={child.id}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleCardPress(child)}
+                              className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm font-medium transition ${childActive ? 'bg-violet-50 text-violet-700' : 'text-slate-700 hover:bg-slate-50'}`}
+                            >
+                              <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white ${ICON_PALETTE[idx % ICON_PALETTE.length]}`}>
+                                <ChildIcon size={16} strokeWidth={2} />
+                              </span>
+                              <span className="min-w-0 flex-1 truncate">{child.name}</span>
+                              {count > 0 && (
+                                <span className="flex min-h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">{count > 99 ? '99+' : count}</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </Motion.div>
+                    </div>
+                  )}
+                </AnimatePresence>
                 <button
-                  key={item.id}
+                  type="button"
                   onClick={() => handleTabPress(item)}
-                  className="flex-1 flex flex-col items-center justify-center gap-1 active:scale-90 transition-transform min-w-0"
+                  aria-haspopup={item.subMenu ? 'menu' : undefined}
+                  aria-expanded={item.subMenu ? menuOpen : undefined}
+                  className="flex w-full min-w-0 flex-col items-center justify-center gap-1 active:scale-90 transition-transform"
                 >
                   <div
                     // Fixed-size slot so every tab's icon (and its label below)
@@ -326,6 +306,7 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
                     aria-hidden="true"
                   /> */}
                 </button>
+                </div>
               );
             })}
           </div>
