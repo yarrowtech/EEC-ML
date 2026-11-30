@@ -12,7 +12,7 @@ const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const storageKey = () => {
   let t = '';
   try { t = localStorage.getItem('token') || ''; } catch { /* ignore */ }
-  return `parent:children:v3:${t.slice(-16)}`;
+  return `parent:children:v5:${t.slice(-16)}`;
 };
 const readStored = () => {
   try {

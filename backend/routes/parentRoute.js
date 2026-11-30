@@ -108,10 +108,11 @@ const fetchParentStudents = async ({ parent, schoolId }) => {
   return students;
 };
 
-const findClassTeacherForStudent = async ({ student, schoolId }) => {
-  if (!student || !student.grade) return null;
+const findClassTeacherForStudent = async ({ student, schoolId, requireAssignment = false }) => {
+  if (!student?.grade || !schoolId) return null;
 
-  const classDoc = await ClassModel.findOne({ schoolId, name: student.grade }).lean();
+  const campusFilter = requireAssignment && student.campusId ? { campusId: { $in: [student.campusId, null] } } : {};
+  const classDoc = await ClassModel.findOne({ schoolId, name: student.grade, ...campusFilter }).lean();
   if (!classDoc) return null;
 
   let sectionDoc = null;
@@ -120,12 +121,15 @@ const findClassTeacherForStudent = async ({ student, schoolId }) => {
       schoolId,
       classId: classDoc._id,
       name: student.section,
+      ...campusFilter,
     }).lean();
   }
+  if (requireAssignment && !sectionDoc) return null;
 
   const baseFilter = {
     schoolId,
     classId: classDoc._id,
+    ...campusFilter,
   };
   if (sectionDoc) {
     baseFilter.sectionId = sectionDoc._id;
@@ -138,7 +142,7 @@ const findClassTeacherForStudent = async ({ student, schoolId }) => {
     .populate('teacherId', 'name email phone')
     .lean();
 
-  if (!allocation) {
+  if (!allocation && !requireAssignment) {
     allocation = await TeacherAllocation.findOne(baseFilter)
       .populate('teacherId', 'name email phone')
       .lean();
@@ -569,7 +573,7 @@ router.get('/children-profile', authParent, childrenProfileCache.cache, async (r
     const ids = Array.isArray(parent.childrenIds) ? parent.childrenIds : [];
     const students = ids.length
       ? await StudentUser.find({ _id: { $in: ids } })
-        .select('schoolId name username profilePic studentCode admissionNumber enrollmentNo admissionDate grade section roll dob gender bloodGroup academicYear campusName fatherName fatherPhone motherName motherPhone guardianName guardianPhone guardianRelation address status isArchived')
+        .select('schoolId campusId name username profilePic studentCode admissionNumber enrollmentNo admissionDate grade section roll dob gender bloodGroup academicYear campusName fatherName fatherPhone motherName motherPhone guardianName guardianPhone guardianRelation address status isArchived')
         .lean()
       : [];
     // School cover photo (set by the school admin in Settings) for the
@@ -582,6 +586,13 @@ router.get('/children-profile', authParent, childrenProfileCache.cache, async (r
         .select('coverImage').lean();
       coverImage = admin?.coverImage || '';
     }
+    const classTeachers = await Promise.all(students.map((student) =>
+      findClassTeacherForStudent({ student, schoolId: student.schoolId || schoolId, requireAssignment: true })
+        .catch((err) => {
+          req.log?.warn?.({ err }, 'Unable to load class teacher for child profile');
+          return null;
+        })
+    ));
 
     res.json({
       school: { coverImage },
@@ -591,11 +602,12 @@ router.get('/children-profile', authParent, childrenProfileCache.cache, async (r
         phone: parent.mobile || parent.phone || '',
         username: parent.username || '',
       },
-      children: students.map((s) => ({
+      children: students.map((s, index) => ({
         id: String(s._id),
         name: s.name || '',
         photo: s.profilePic || '',
         studentCode: s.studentCode || s.username || '',
+        loginId: s.username || s.studentCode || '',
         admissionNumber: [s.admissionNumber, s.enrollmentNo, s.studentCode]
           .map((value) => String(value ?? '').trim())
           .find(Boolean) || '',
@@ -603,6 +615,7 @@ router.get('/children-profile', authParent, childrenProfileCache.cache, async (r
         grade: s.grade || '',
         section: s.section || '',
         roll: s.roll ?? '',
+        classTeacherName: classTeachers[index]?.name || '',
         dob: s.dob || null,
         gender: s.gender || '',
         bloodGroup: s.bloodGroup || '',

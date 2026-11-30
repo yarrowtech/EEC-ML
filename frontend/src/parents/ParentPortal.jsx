@@ -341,6 +341,7 @@ const ParentPortal = () => {
   const schoolInitials = String(schoolBrand.name || '').trim().split(/\s+/).filter(Boolean)
     .map((w) => w.replace(/[^A-Za-z0-9]/g, '').charAt(0).toUpperCase()).filter(Boolean).join('.');
   const headerSearchRef = useRef(null);
+  const mobileSearchRef = useRef(null);
   const [headerSearch, setHeaderSearch] = useState('');
   const [showSearchResults, setShowSearchResults] = useState(false);
   const [headerNow, setHeaderNow] = useState(() => new Date());
@@ -349,15 +350,18 @@ const ParentPortal = () => {
     return () => clearInterval(t);
   }, []);
   useEffect(() => {
-    const close = (e) => { if (headerSearchRef.current && !headerSearchRef.current.contains(e.target)) setShowSearchResults(false); };
+    const close = (e) => {
+      if (!headerSearchRef.current?.contains(e.target) && !mobileSearchRef.current?.contains(e.target)) {
+        setShowSearchResults(false);
+      }
+    };
     document.addEventListener('mousedown', close);
     return () => document.removeEventListener('mousedown', close);
   }, []);
   const searchMatches = useMemo(() => {
     const q = headerSearch.trim().toLowerCase();
-    if (!q) return [];
     return NAV_GROUPS.flatMap((g) => g.items)
-      .filter((item) => `${item.label} ${item.description}`.toLowerCase().includes(q))
+      .filter((item) => !q || `${item.label} ${item.description}`.toLowerCase().includes(q))
       .slice(0, 8);
   }, [headerSearch]);
 
@@ -985,7 +989,11 @@ const ParentPortal = () => {
                 className="flex w-full items-center gap-2 rounded-full border border-gray-300/70 bg-white py-0.5 pl-4 pr-1.5 transition focus-within:border-violet-300 focus-within:shadow-[0_4px_16px_rgba(15,23,42,0.05)]"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (searchMatches[0]) { goTo(searchMatches[0].path); setHeaderSearch(''); }
+                  if (searchMatches[0]) {
+                    goTo(searchMatches[0].path);
+                    setHeaderSearch('');
+                    setShowSearchResults(false);
+                  }
                 }}
               >
                 <Search className="h-4 w-4 shrink-0 text-slate-400" />
@@ -1004,7 +1012,7 @@ const ParentPortal = () => {
                   </button>
                 )}
               </form>
-              {showSearchResults && headerSearch.trim() && (
+              {showSearchResults && (
                 <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-2xl border border-white/60 bg-white/95 shadow-xl backdrop-blur-xl">
                   {searchMatches.length === 0 ? (
                     <p className="px-4 py-3 text-sm text-slate-400">No results</p>
@@ -1131,7 +1139,7 @@ const ParentPortal = () => {
                 </div>
               </div>
             ) : (
-              <div className="relative min-w-0 flex-1" ref={headerSearchRef}>
+              <div className="relative min-w-0 flex-1" ref={mobileSearchRef}>
                 <form
                   className="flex h-10 w-full items-center gap-2 rounded-full border border-violet-200 bg-violet-50/70 px-3 shadow-sm focus-within:border-violet-400 focus-within:bg-white"
                   onSubmit={(e) => {
@@ -1160,7 +1168,7 @@ const ParentPortal = () => {
                   />
                 </form>
 
-                {showSearchResults && headerSearch.trim() && (
+                {showSearchResults && (
                   <div className="absolute left-0 right-0 top-[calc(100%+6px)] z-[80] max-h-72 overflow-y-auto rounded-2xl border border-violet-100 bg-white shadow-2xl">
                     {searchMatches.length === 0 ? (
                       <p className="px-4 py-3 text-sm text-slate-400">No results</p>
@@ -1216,6 +1224,7 @@ const ParentPortal = () => {
                   aria-label="Search"
                   onClick={() => {
                     setMobileSearchOpen(true);
+                    setShowSearchResults(true);
                     setShowNotifications(false);
                     setProfileOpen(false);
                   }}

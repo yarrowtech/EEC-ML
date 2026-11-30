@@ -672,6 +672,10 @@ Check that Sl No stays on one line and the Results filter displays only class na
 
 Open `/parents` for a child with a published result. Verify **Latest Exam Result** shows the start and end dates configured for that exam group, including when the child's published paper dates cover only part of the schedule.
 
+On a phone or tablet, verify the student card shows the class and section beside the name, with the roll number and assigned class teacher beneath it. Switch children and confirm the details follow the selected child.
+
+In **Quick Actions**, switch between a child with unpaid fees and one whose fees are settled. Verify **Pay Fees** appears only for the child with a balance. Check that pending homework, upcoming exams, and published results show their shortcuts when available.
+
 ## Parent bottom navigation
 
 Open the parent portal on a phone and tablet. Verify the five footer tabs are evenly spaced and the active tab shows a violet circle. Open **More** and select **Child Profile**. Verify the panel closes, the profile opens, and **More** stays highlighted. Check that the footer clears the device safe area and the page controls remain visible above it.

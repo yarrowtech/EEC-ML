@@ -144,6 +144,7 @@ const greetingFor = (h) =>
 
 const DASHBOARD_CACHE_PREFIX = 'parent_dashboard_cache_v1';
 const DASHBOARD_CACHE_TTL_MS = 3 * 60 * 1000;
+const EMPTY_CHILD_DATA = { invoices: [], homework: [] };
 
 const getTokenScope = () => {
   const token = localStorage.getItem('token');
@@ -529,7 +530,10 @@ const ParentDashboard = ({
         cachedPortalData?.attendanceKids || []
     );
 
-  const [invoices, setInvoices] = useState([]);
+  const [childData, setChildData] = useState(null);
+  const { invoices, homework } = childData && childData.studentId === child?.id
+    ? childData
+    : EMPTY_CHILD_DATA;
 
   const [reportCards, setReportCards] =
     useState(() =>
@@ -542,7 +546,6 @@ const ParentDashboard = ({
     () => cachedPortalData?.examKids || []
   );
 
-  const [homework, setHomework] = useState([]);
 
   const [notices, setNotices] = useState(
     () => cachedPortalData?.notices || []
@@ -682,24 +685,23 @@ const ParentDashboard = ({
   useEffect(() => {
     if (!child?.id) return undefined;
 
-    const childCacheKey = `child:${child.id}`;
+    const studentId = child.id;
+    const childCacheKey = `child:${studentId}`;
 
     const cachedChildData =
       readDashboardCache(childCacheKey);
 
     if (cachedChildData) {
-      setInvoices(
-        cachedChildData.invoices || []
-      );
-
-      setHomework(
-        cachedChildData.homework || []
-      );
+      setChildData({
+        studentId,
+        invoices: cachedChildData.invoices || [],
+        homework: cachedChildData.homework || [],
+      });
     }
 
     let off = false;
 
-    const q = encodeURIComponent(child.id);
+    const q = encodeURIComponent(studentId);
 
     Promise.allSettled([
       parentApiJson(
@@ -729,13 +731,7 @@ const ParentDashboard = ({
             : [],
       };
 
-      setInvoices(
-        nextChildData.invoices
-      );
-
-      setHomework(
-        nextChildData.homework
-      );
+      setChildData({ studentId, ...nextChildData });
 
       writeDashboardCache(
         childCacheKey,
@@ -1055,7 +1051,7 @@ const ParentDashboard = ({
         (c) =>
           String(c.studentId) ===
           String(child?.id)
-      ) || examKids[0];
+      );
 
     const today = new Date(
       new Date().toDateString()
@@ -1279,10 +1275,21 @@ const ParentDashboard = ({
     )
   }${firstName ? `, ${firstName}` : ''}`;
 
-  const childFirstName = String(child?.name || '').trim().split(/s+/)[0] || '';
+  const childFirstName = String(child?.name || '').trim().split(/\s+/)[0] || '';
+  const childClassSection = [String(child?.grade || '').trim(), child?.section].filter(Boolean).join('-');
+  const childRoll = child?.roll === '' ? '—' : child?.roll ?? '—';
 
   const nextExam =
     upcomingExams[0];
+  const quickActions = [
+    { to: '/parents/fees', label: 'Pay Fees', Icon: Wallet, cls: 'bg-rose-700', visible: fees.balance > 0 },
+    { to: '/parents/homework', label: 'Homework', Icon: BookOpen, cls: 'bg-sky-700', visible: homework.some((item) => !item.submissionStatus || item.submissionStatus === 'not_submitted') },
+    { to: '/parents/exam-routine', label: 'Exam Schedule', Icon: CalendarDays, cls: 'bg-indigo-700', visible: Boolean(nextExam) },
+    { to: '/parents/academic', label: 'Results', Icon: BarChart3, cls: 'bg-violet-700', visible: Boolean(child?.id && results.latest) },
+    { to: '/parents/attendance', label: 'Attendance', Icon: Users, cls: 'bg-green-700', visible: Boolean(child?.id) },
+    { to: '/parents/excuse-letters', label: 'Apply Leave', Icon: ClipboardList, cls: 'bg-orange-700', visible: Boolean(child?.id) },
+    { to: '/parents/chat', label: 'Message', Icon: MessageSquare, cls: 'bg-blue-700', visible: true },
+  ].filter(({ visible }) => visible);
 
   const todayLabel =
     new Date().toLocaleDateString(
@@ -1375,7 +1382,7 @@ const ParentDashboard = ({
           {/* <span aria-hidden="true">👋</span> */}
         </h1>
         <p className="mt-0.5 text-xs text-slate-600 sm:text-sm">
-          Here&apos;s an overview of {childFirstName ? `${childFirstName}’s` : 'your child’s'} academic journey.
+          Here&apos;s an overview of {childFirstName ? <><strong>{childFirstName}</strong>’s</> : 'your child’s'} academic journey.
         </p>
       </motion.div>
 
@@ -1405,12 +1412,25 @@ const ParentDashboard = ({
           )}
 
           <div className="min-w-0 flex-1">
-            <h2 className={`truncate text-base font-extrabold sm:text-xl ${NAVY}`}>
-              {child?.name || (childLoading ? 'Loading…' : 'No child linked')}
+            <h2 className={`flex min-w-0 items-baseline gap-2 text-base font-extrabold sm:text-xl ${NAVY}`}>
+              <span className="truncate">{child?.name || (childLoading ? 'Loading…' : 'No child linked')}</span>
+              {childClassSection && (
+                <>
+                  <span aria-hidden="true" className="shrink-0 text-xs text-slate-500 xl:hidden">|</span>
+                  <span className="shrink-0 text-xs font-semibold text-slate-700 xl:hidden">{childClassSection}</span>
+                </>
+              )}
             </h2>
 
             {child && (
-              <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-medium text-slate-700">
+              <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs font-medium text-slate-700 xl:hidden">
+                <span>Roll {childRoll} <span aria-hidden="true" className="ml-1 text-slate-500">|</span></span>
+                <span>Class Teacher: {child.classTeacherName || '—'}</span>
+              </p>
+            )}
+
+            {child && (
+              <p className="mt-1 hidden flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-medium text-slate-700 xl:flex">
                 <span className="inline-flex items-center gap-1">
                   <span className="h-2 w-2 rounded-full border-2 border-blue-400" />
                   Class {child.grade || '—'}
@@ -1423,14 +1443,14 @@ const ParentDashboard = ({
                 ) : null}
                 <span className="inline-flex items-center gap-1">
                   <span className="h-2 w-2 rounded-full border-2 border-blue-400" />
-                  Roll {child.roll !== '' && child.roll !== null && child.roll !== undefined ? child.roll : '—'}
+                  Roll {childRoll}
                 </span>
               </p>
             )}
 
             {child && (
               <p className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-700">
-                <span> <strong> ID:</strong> {child.admissionNumber || child.studentCode || '—'}</span>
+                <span><strong>ID:</strong> {child.loginId || child.studentCode || '—'}</span>
                 {attendance.sessionName ? (
                   <>
                     <span className="text-slate-300">|</span>
@@ -1579,33 +1599,24 @@ const ParentDashboard = ({
 
           {fees.focus ? (
             <>
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
-                <div
-                  className="h-full rounded-full bg-green-600"
-                  style={{
-                    width: `${fees.totalPayable > 0 ? Math.min(100, (fees.paid / fees.totalPayable) * 100) : 0}%`,
-                  }}
-                />
-              </div>
-
-              <div className="mt-2.5 grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-3 gap-1.5 xl:gap-2">
                 {[
                   { label: 'Paid', value: fees.paid, Icon: IndianRupee, box: 'bg-green-50', icon: 'bg-green-700', val: 'text-slate-900' },
-                  { label: 'Due', value: fees.balance, Icon: Clock, box: 'bg-rose-50', icon: 'bg-rose-700', val: 'text-rose-600' },
+                  { label: 'Due', value: fees.balance, Icon: Clock, box: 'bg-rose-50', icon: 'bg-rose-700', val: 'text-rose-600', displayValue: fees.balance === 0 ? 'No due' : inr(fees.balance) },
                   { label: 'Total', value: fees.total, Icon: ReceiptText, box: 'bg-slate-50', icon: 'bg-slate-700', val: 'text-slate-900' },
-                ].map(({ label, value, Icon: TileIcon, box, icon, val }) => (
-                  <div key={label} className={`flex min-w-0 flex-col items-center rounded-xl px-1.5 py-2 text-center ${box}`}>
-                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white ${icon}`}><TileIcon size={16} aria-hidden="true" /></span>
-                    <p className="mt-1 text-[10px] text-slate-600">{label}</p>
-                    <p className={`max-w-full truncate text-sm font-bold ${val}`} title={inr(value)}>
-                      {inr(value)}
+                ].map(({ label, value, Icon: TileIcon, box, icon, val, displayValue = inr(value) }) => (
+                  <div key={label} className={`flex min-w-0 flex-col items-center rounded-xl px-1 py-1.5 text-center xl:px-1.5 xl:py-2 ${box}`}>
+                    <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-white xl:h-8 xl:w-8 ${icon}`}><TileIcon size={16} className="h-3 w-3 xl:h-4 xl:w-4" aria-hidden="true" /></span>
+                    <p className="mt-0.5 text-[10px] text-slate-600 max-xl:text-[10px]! xl:mt-1">{label}</p>
+                    <p className={`max-w-full truncate text-xs font-bold xl:text-sm ${val}`} title={displayValue}>
+                      {displayValue}
                     </p>
                   </div>
                 ))}
               </div>
 
               {fees.fullyPaid && fees.finePaid > 0 ? (
-                <p className="mt-2.5 truncate rounded-lg bg-green-50 px-3 py-1.5 text-center text-xs font-semibold text-green-700" title={`Paid fully including fine: ${inr(fees.totalPayable)} (Fine ${inr(fees.finePaid)})`}>
+                <p className="mt-2 rounded-lg bg-green-50 px-2 py-1 text-center text-xs font-semibold text-green-700 max-xl:text-[10px]! xl:mt-2.5 xl:px-3 xl:py-1.5">
                   Paid fully including fine: {inr(fees.totalPayable)} (Fine {inr(fees.finePaid)})
                 </p>
               ) : null}
@@ -1773,21 +1784,15 @@ const ParentDashboard = ({
         <Card className="md:order-6 lg:order-7 lg:col-span-3">
           <CardHead title="Quick Actions" icon={LayoutGrid} />
 
-          <div className="grid grid-cols-5 gap-2 md:flex md:flex-wrap md:justify-center md:gap-x-4 md:gap-y-3 lg:grid lg:gap-2">
-            {[
-              { to: '/parents/fees', label: 'Pay Fees', Icon: Wallet, cls: 'bg-rose-700' },
-              { to: '/parents/attendance', label: 'Attendance', Icon: Users, cls: 'bg-green-700' },
-              { to: '/parents/academic', label: 'Results', Icon: BarChart3, cls: 'bg-violet-700' },
-              { to: '/parents/excuse-letters', label: 'Apply Leave', Icon: ClipboardList, cls: 'bg-orange-700' },
-              { to: '/parents/chat', label: 'Message', Icon: MessageSquare, cls: 'bg-blue-700' },
-            ].map(({ to, label, Icon, cls }) => (
-              <Link key={to} to={to} className="group flex min-w-0 flex-col items-center gap-1.5 text-center md:w-[76px] lg:w-auto">
+          <div className="flex flex-wrap justify-center gap-x-3 gap-y-3">
+            {quickActions.map(({ to, label, Icon, cls }) => (
+              <Link key={to} to={to} className="group flex w-[72px] flex-col items-center gap-1.5 text-center">
                 <span
                   className={`flex h-11 w-11 items-center justify-center rounded-full text-white shadow-sm transition group-hover:-translate-y-0.5 sm:h-12 sm:w-12 ${cls}`}
                 >
                   <Icon size={20} />
                 </span>
-                <span className={`max-w-full truncate text-[10px] font-semibold sm:text-[11px] ${NAVY}`}>{label}</span>
+                <span className={`max-w-full text-[10px] font-semibold sm:text-[11px] ${NAVY}`}>{label}</span>
               </Link>
             ))}
           </div>
