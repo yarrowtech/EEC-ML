@@ -48,13 +48,21 @@ const attachSenderAvatars = async (items) => {
 
   return items.map((n) => {
     let senderAvatar = '';
+    let senderName = '';
+    let senderKind = '';
     if (n.createdByTeacherId) {
-      senderAvatar = photoUrl(teacherMap.get(String(n.createdByTeacherId))?.profilePic);
+      const teacher = teacherMap.get(String(n.createdByTeacherId));
+      senderAvatar = photoUrl(teacher?.profilePic);
+      senderName = teacher?.name || n.createdByName || 'Teacher';
+      senderKind = 'teacher';
     } else if (!n.createdByParentId) {
-      senderAvatar = photoUrl(adminMap.get(String(n.createdBy))?.avatar)
-        || photoUrl(schoolMap.get(String(n.schoolId))?.logo);
+      // School admin / system notices: shown as the school (its logo first)
+      const school = schoolMap.get(String(n.schoolId));
+      senderAvatar = photoUrl(school?.logo) || photoUrl(adminMap.get(String(n.createdBy))?.avatar);
+      senderName = school?.name || 'School';
+      senderKind = 'school';
     }
-    return senderAvatar ? { ...n, senderAvatar } : n;
+    return { ...n, ...(senderAvatar ? { senderAvatar } : {}), senderName, senderKind };
   });
 };
 

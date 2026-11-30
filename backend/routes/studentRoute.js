@@ -9,6 +9,7 @@ const ParentUser = require('../models/ParentUser');
 const { autoAssignFeeStructure } = require('../services/feeService');
 const Class = require('../models/Class');
 const AcademicYear = require('../models/AcademicYear');
+const PromotionHistory = require('../models/PromotionHistory');
 const Timetable = require('../models/Timetable');
 const ExamResult = require('../models/ExamResult');
 const Exam = require('../models/Exam');
@@ -1084,14 +1085,41 @@ router.get('/profile', authStudent, async (req, res) => {
 router.get('/achievements', authStudent, async (req, res) => {
   try {
     const student = await StudentUser.findById(req.user.id)
-      .select('name grade section achievements')
+      .select('name grade section academicYear schoolId achievements')
       .lean();
 
     if (!student) {
       return res.status(404).json({ error: 'Student not found' });
     }
 
-    const achievements = Array.isArray(student.achievements) ? student.achievements : [];
+    const schoolId = student.schoolId || req.schoolId || req.user?.schoolId;
+    // Session (academic year) + the class the student was in, for each achievement — like the Results page
+    const [years, promotions] = await Promise.all([
+      AcademicYear.find({ schoolId }).select('name startDate endDate isActive').lean(),
+      PromotionHistory.find({ schoolId, studentIds: student._id })
+        .select('fromClass fromAcademicYear toClass toAcademicYear').lean(),
+    ]);
+    const activeYear = years.find((y) => y.isActive);
+    const activeSession = activeYear?.name || student.academicYear || '';
+    const classBySession = new Map();
+    promotions.forEach((p) => {
+      if (p.fromAcademicYear && p.fromClass) classBySession.set(String(p.fromAcademicYear), p.fromClass);
+      if (p.toAcademicYear && p.toClass) classBySession.set(String(p.toAcademicYear), p.toClass);
+    });
+    if (activeSession) classBySession.set(activeSession, student.grade || classBySession.get(activeSession) || '');
+    const sessionForDate = (value) => {
+      const d = new Date(value || 0);
+      if (Number.isNaN(d.getTime())) return '';
+      const hit = years.find((y) => y.startDate && y.endDate && d >= new Date(y.startDate) && d <= new Date(y.endDate));
+      if (hit) return hit.name;
+      const startYear = d.getMonth() < 3 ? d.getFullYear() - 1 : d.getFullYear(); // Apr–Mar fallback
+      return `${startYear}-${startYear + 1}`;
+    };
+
+    const achievements = (Array.isArray(student.achievements) ? student.achievements : []).map((a) => {
+      const session = sessionForDate(a?.date);
+      return { ...a, session, className: classBySession.get(session) || '' };
+    });
     achievements.sort((a, b) => new Date(b?.date || 0) - new Date(a?.date || 0));
 
     res.json({
@@ -1102,6 +1130,14 @@ router.get('/achievements', authStudent, async (req, res) => {
         section: student.section || '',
       },
       achievements,
+      academicContext: {
+        activeSession,
+        className: student.grade || '',
+        history: promotions.flatMap((p) => [
+          { session: p.fromAcademicYear, className: p.fromClass },
+          { session: p.toAcademicYear, className: p.toClass },
+        ]),
+      },
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Unable to load achievements' });

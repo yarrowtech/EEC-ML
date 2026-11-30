@@ -7,6 +7,7 @@ import Header from './Header';
 import DashboardHome from './DashboardHome';
 import { StudentDashboardProvider, useStudentDashboard } from './StudentDashboardContext';
 import MobileBottomNav from './MobileBottomNav';
+import { recordPageVisit } from '../utils/studentPageUsage';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 
 // Lazy-loaded: each of these is only fetched when the student actually opens
@@ -201,6 +202,8 @@ const DashboardContent = () => {
   const effectiveView = normalizeViewFromPath(location.pathname);
 
   useDocumentTitle(VIEW_TITLES[effectiveView] || 'Student');
+  // Remember which pages this student uses, for personalised Quick Links
+  useEffect(() => { recordPageVisit(effectiveView); }, [effectiveView]);
 
   // These views manage their own full-height internal layout (e.g. a sticky
   // composer pinned to the bottom) instead of flowing/scrolling like a normal

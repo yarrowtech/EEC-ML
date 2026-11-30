@@ -5,7 +5,10 @@ import { motion as Motion, AnimatePresence } from 'framer-motion';
 import {
   BookOpen, ClipboardList, CalendarDays, Compass, CalendarCheck, FileText,
   Bell, MessageSquare, ChevronLeft, ChevronRight, Pause, Play, Clock, MapPin,
+  GraduationCap, Brain, Target, BarChart3, FileBadge, Video, Trophy, Star,
 } from 'lucide-react';
+import { getRankedPages } from '../utils/studentPageUsage';
+import { getStudentModuleNotificationCount } from '../utils/moduleNotificationUtils';
 import QuickStats from './QuickStats';
 import EmptyState from './EmptyState';
 import { Skeleton } from './ui/skeleton';
@@ -679,23 +682,49 @@ const useTabletPortrait = () => {
 };
 const TabletRecentMaterials = () => (useTabletPortrait() ? <RecentMaterials /> : null);
 
-const QuickLinks = ({ setActiveView }) => {
-  const { unreadChatCount } = useStudentDashboard();
+// Every page that can appear as a quick link
+const QUICK_LINK_CATALOG = {
+  attendance: { label: 'Attendance', icon: CalendarCheck, color: 'bg-emerald-600' },
+  exams: { label: 'Exams', icon: FileText, color: 'bg-blue-600' },
+  'lesson-plan-status': { label: 'Syllabus', icon: BookOpen, color: 'bg-sky-500' },
+  holidays: { label: 'Holidays', icon: CalendarDays, color: 'bg-amber-500' },
+  noticeboard: { label: 'Notice Board', icon: Bell, color: 'bg-red-600' },
+  chat: { label: 'Messages', icon: MessageSquare, color: 'bg-indigo-600' },
+  'smart-learning-courses': { label: 'My Subjects', icon: GraduationCap, color: 'bg-violet-600' },
+  learning: { label: 'AI Tutor', icon: Brain, color: 'bg-fuchsia-600' },
+  'study-materials': { label: 'Materials', icon: BookOpen, color: 'bg-teal-600' },
+  assignments: { label: 'Assignments', icon: ClipboardList, color: 'bg-orange-500' },
+  'practice-papers': { label: 'Practice', icon: Target, color: 'bg-rose-500' },
+  results: { label: 'Results', icon: BarChart3, color: 'bg-cyan-600' },
+  routine: { label: 'Timetable', icon: Clock, color: 'bg-lime-600' },
+  'admit-cards': { label: 'Admit Cards', icon: FileBadge, color: 'bg-slate-600' },
+  meetings: { label: 'PTM', icon: Video, color: 'bg-pink-600' },
+  achievements: { label: 'Achievements', icon: Trophy, color: 'bg-yellow-500' },
+  'excuse-letter': { label: 'Leave Letters', icon: FileText, color: 'bg-purple-600' },
+  teacherfeedback: { label: 'Feedback', icon: Star, color: 'bg-amber-600' },
+};
+const DEFAULT_QUICK_LINKS = ['attendance', 'exams', 'lesson-plan-status', 'holidays', 'noticeboard', 'chat'];
 
-  const links = [
-    { key: 'attendance', label: 'Attendance', icon: CalendarCheck, color: 'bg-emerald-600' },
-    { key: 'exams', label: 'Exams', icon: FileText, color: 'bg-blue-600' },
-    { key: 'lesson-plan-status', label: 'Syllabus', icon: BookOpen, color: 'bg-sky-500' },
-    { key: 'holidays', label: 'Holidays', icon: CalendarDays, color: 'bg-amber-500' },
-    { key: 'noticeboard', label: 'Notice Board', icon: Bell, color: 'bg-red-600' },
-    { key: 'chat', label: 'Messages', icon: MessageSquare, color: 'bg-indigo-600', badge: unreadChatCount },
-  ];
+const QuickLinks = ({ setActiveView }) => {
+  const { unreadChatCount, notifications, moduleSeenState, chatSeenCount } = useStudentDashboard();
+  const countFor = (key) => getStudentModuleNotificationCount(notifications, key, unreadChatCount, moduleSeenState, chatSeenCount);
+
+  // Pages with something new first, then the student's most-used pages, then defaults
+  const links = useMemo(() => {
+    const keys = Object.keys(QUICK_LINK_CATALOG);
+    const withNews = keys.filter((k) => countFor(k) > 0);
+    const used = getRankedPages().filter((k) => QUICK_LINK_CATALOG[k]);
+    const order = [...new Set([...withNews, ...used, ...DEFAULT_QUICK_LINKS])].slice(0, 6);
+    return order.map((key) => ({ key, ...QUICK_LINK_CATALOG[key], badge: countFor(key) }));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notifications, moduleSeenState, unreadChatCount, chatSeenCount]);
 
   return (
     <div className="flex h-full flex-col rounded-2xl bg-white p-4 shadow-sm">
       <div className="-mx-4 -mt-4 mb-3 flex items-center gap-2 rounded-t-2xl border-b border-gray-100 bg-gray-100 px-4 py-3">
         <Compass size={16} className="text-[#4f46e5]" aria-hidden="true" />
         <h2 className="text-sm font-bold text-[#0f172a]">Quick Links</h2>
+        <span className="ml-auto text-[10.5px] font-medium text-gray-500">Based on your activity</span>
       </div>
       <div className="grid grid-cols-3 gap-3">
         {links.map(({ key, label, icon: Icon, color, badge }) => (

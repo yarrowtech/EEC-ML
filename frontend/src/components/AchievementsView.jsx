@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award, Calendar, ChevronRight, CircleSlash, Download, GraduationCap, LayoutGrid, Loader2, Maximize2, Medal,
-  Search, Sparkles, Trophy, X, Zap, Filter,
+  Search, Sparkles, Trophy, X, Zap, Filter, ChevronDown,
 } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { fetchCachedJson, peekCachedJson } from '../utils/studentApiCache';
@@ -29,6 +29,12 @@ const CATEGORY_META = {
 const getCategoryMeta = (category) => CATEGORY_META[category] || CATEGORY_META.Other;
 
 const CATEGORY_FILTERS = ['all', 'Academic', 'Sports', 'Extra-Curricular', 'Other'];
+
+const sessionKey = (session) => String(session || '').trim().toLowerCase().replace(/\s*[-–—]\s*/g, '-');
+const displayClassName = (value) => {
+  const name = String(value || '').trim();
+  return name && !/^class\b/i.test(name) ? `Class ${name}` : name;
+};
 
 const resolveAchievementId = (item, idx) => String(item?._id || item?.id || idx);
 
@@ -113,6 +119,9 @@ const AchievementsView = () => {
       .catch(() => {});
   }, []);
   const [student, setStudent] = useState(null);
+  const [academicContext, setAcademicContext] = useState(null);
+  const [selectedSessions, setSelectedSessions] = useState(null); // null = current session
+  const [searchOpen, setSearchOpen] = useState(false);
   const [achievements, setAchievements] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -148,6 +157,7 @@ const AchievementsView = () => {
           },
         });
         setStudent(data?.student || null);
+        setAcademicContext(data?.academicContext || null);
         setAchievements(Array.isArray(data?.achievements) ? data.achievements : []);
       } catch (err) {
         setError(err.message || 'Unable to load achievements');
@@ -164,20 +174,53 @@ const AchievementsView = () => {
     () => achievements.map((item, idx) => ({ item, id: resolveAchievementId(item, idx) })),
     [achievements],
   );
+  const sessionOptions = useMemo(() => {
+    const options = new Map();
+    const add = (session, className) => {
+      const key = sessionKey(session);
+      if (!key) return;
+      const option = options.get(key) || { key, session, classes: new Set() };
+      const name = displayClassName(className);
+      if (name) option.classes.add(name);
+      options.set(key, option);
+    };
+    add(academicContext?.activeSession, academicContext?.className || student?.grade);
+    achievements.forEach((a) => add(a?.session, a?.className));
+    (academicContext?.history || []).forEach((h) => add(h.session, h.className));
+    return [...options.values()].map((o) => ({
+      key: o.key,
+      label: [...o.classes].join(', ') || o.session,
+    }));
+  }, [achievements, academicContext, student?.grade]);
+  const selectedSessionKeys = useMemo(
+    () => {
+      if (selectedSessions) return selectedSessions;
+      // Default: the school's active session (falls back to the newest one listed)
+      const activeKey = sessionKey(academicContext?.activeSession);
+      if (activeKey && sessionOptions.some((o) => o.key === activeKey)) return [activeKey];
+      return sessionOptions[0] ? [sessionOptions[0].key] : [];
+    },
+    [selectedSessions, sessionOptions, academicContext?.activeSession]
+  );
+  const inSelectedSession = (item) => !sessionOptions.length || !item?.session || selectedSessionKeys.includes(sessionKey(item.session));
+
   const counts = useMemo(() => {
-    const c = { all: achievements.length };
-    achievements.forEach((item) => { const k = item?.category || 'Other'; c[k] = (c[k] || 0) + 1; });
+    const scoped = achievements.filter(inSelectedSession);
+    const c = { all: scoped.length };
+    scoped.forEach((item) => { const k = item?.category || 'Other'; c[k] = (c[k] || 0) + 1; });
     return c;
-  }, [achievements]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [achievements, selectedSessionKeys, sessionOptions]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return withIds.filter(({ item }) => {
       const matchesCategory = categoryFilter === 'all' || (item?.category || 'Other') === categoryFilter;
       const matchesQuery = !q || [item?.title, item?.description, item?.category].some((v) => String(v || '').toLowerCase().includes(q));
-      return matchesCategory && matchesQuery;
+      return matchesCategory && matchesQuery && inSelectedSession(item);
     });
-  }, [withIds, categoryFilter, query]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [withIds, categoryFilter, query, selectedSessionKeys, sessionOptions]);
 
   // Deep link (?achievementId=…) selects that achievement; otherwise the first in view
   const targetAchievementId = useMemo(() => new URLSearchParams(location.search).get('achievementId') || '', [location.search]);
@@ -226,7 +269,20 @@ const AchievementsView = () => {
           <h1 className="text-lg font-bold tracking-tight sm:text-xl">Achievements</h1>
           {categoryFilter !== 'all' && <p className="text-[11px] font-medium text-violet-700">{getCategoryMeta(categoryFilter).label}</p>}
         </div>
-        <div className="ml-auto flex w-full items-center gap-2 sm:w-auto">
+        <div className={`ml-auto flex items-center justify-end gap-2 ${searchOpen ? 'w-full sm:w-auto' : ''}`}>
+          {/* Search: icon first; tapping it opens the box */}
+          {searchOpen ? (
+            <label className="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
+              <span className="sr-only">Search achievements</span>
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} placeholder="Search achievements..." className="w-full rounded-full border border-slate-200 bg-white py-1.5 pl-9 pr-8 text-xs outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100" />
+              <button type="button" onClick={() => { setQuery(''); setSearchOpen(false); }} aria-label="Close search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:text-slate-600"><X className="h-3.5 w-3.5" /></button>
+            </label>
+          ) : (
+            <button type="button" onClick={() => setSearchOpen(true)} aria-label="Search achievements" title="Search" className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50">
+              <Search className="h-4 w-4" />
+            </button>
+          )}
           <div ref={filterRef} className="relative">
             <button
               type="button"
@@ -263,11 +319,36 @@ const AchievementsView = () => {
               </div>
             )}
           </div>
-          <label className="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
-            <span className="sr-only">Search achievements</span>
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search achievements..." className="w-full rounded-full border border-slate-200 bg-white py-1.5 pl-9 pr-3 text-xs outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100" />
-          </label>
+          {sessionOptions.length > 0 && (
+            <details className="relative min-w-0">
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-800">
+                <span className="max-w-[11rem] truncate">
+                  {sessionOptions.filter((o) => selectedSessionKeys.includes(o.key)).map((o) => o.label).join(', ') || 'Select classes'}
+                </span>
+                <ChevronDown size={14} aria-hidden="true" className="shrink-0" />
+              </summary>
+              <fieldset className="absolute right-0 z-30 mt-2 max-h-56 w-64 max-w-[calc(100vw-2rem)] space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-lg">
+                <legend className="sr-only">Show achievements from these classes</legend>
+                {sessionOptions.map((option) => (
+                  <label key={option.key} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm text-slate-700 hover:bg-slate-50">
+                    <input
+                      type="checkbox"
+                      className="accent-violet-600"
+                      checked={selectedSessionKeys.includes(option.key)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setSelectedSessions((prev) => {
+                          const keys = prev ?? selectedSessionKeys;
+                          return checked ? [...new Set([...keys, option.key])] : keys.filter((k) => k !== option.key);
+                        });
+                      }}
+                    />
+                    {option.label}
+                  </label>
+                ))}
+              </fieldset>
+            </details>
+          )}
         </div>
       </div>
 
