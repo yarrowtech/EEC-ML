@@ -213,7 +213,7 @@ const DashboardContent = () => {
   const isAiTutorPath = /\/student\/(learning|smart-learning|smart-learning-tutor)\/?$/.test(location.pathname);
   // AI tutor: the portal top bar only on phones/tablets (desktop tutor has its own header)
   const hideHeaderForTutor = isAiTutorPath && typeof window !== 'undefined' && window.innerWidth >= 1024;
-  const isContainedLearningPage = isSubjectsOverviewPath || isSubjectChaptersPath || isAiTutorPath || /\/student\/(study-materials|practice-papers|routine|assignments-lab|lesson-plan-status|holidays|noticeboard)\/?$/.test(location.pathname);
+  const isContainedLearningPage = isSubjectsOverviewPath || isSubjectChaptersPath || isAiTutorPath || /\/student\/(study-materials|practice-papers|routine|assignments-lab|lesson-plan-status|holidays|noticeboard|chat|communication)\/?$/.test(location.pathname);
   // Community Wall has its own page header — hide the portal header there.
   const isCommunityWallPath = /\/student\/assignments-academic-alcove\/?$/.test(location.pathname);
   const isFullscreenView = effectiveView === 'excuse-letter'
@@ -379,7 +379,8 @@ const DashboardContent = () => {
       <div className="flex h-dvh min-h-dvh w-full flex-col overflow-hidden bg-gray-200/80">
         {/* Upright tablet: the top bar runs the full width of the screen, edge to edge,
             above the icon rail and the page (a divider underneath). */}
-        {isTabletPortrait && effectiveView !== 'chat' && !isChatBoxOpen && !isTopicReaderPath && !hideHeaderForTutor && !isCommunityWallPath && effectiveView !== 'assignments-journal' && (
+        {/* Tablets show the top bar on Messages too */}
+        {isTabletPortrait && !isTopicReaderPath && !hideHeaderForTutor && !isCommunityWallPath && effectiveView !== 'assignments-journal' && (
           <div className="relative z-40 shrink-0">
             <Header
               sidebarOpen={sidebarOpen}

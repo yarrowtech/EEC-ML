@@ -2503,6 +2503,9 @@ router.get('/teacher-feedback', authStudent, async (req, res) => {
 
     const formatted = feedbackDocs.map(doc => ({
       id: doc._id,
+      // Same key as /teacher-feedback/context, so the page can mark a teacher+subject as reviewed
+      contextId: `${doc.teacherId}-${doc.subjectId || doc.subjectName}`,
+      subjectId: doc.subjectId || null,
       teacherId: doc.teacherId,
       teacherName: doc.teacherName,
       teacherProfilePic: doc.teacherProfilePic,

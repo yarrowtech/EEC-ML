@@ -23,6 +23,7 @@ import {
   BarChart3,
   PieChart,
   FileText,
+  Check,
 } from 'lucide-react';
 import { clearStudentApiCacheByUrl, fetchCachedJson } from '../utils/studentApiCache';
 
@@ -144,12 +145,19 @@ const TeacherFeedback = () => {
   // Set of contextIds that the student has already reviewed
   const alreadyReviewedIds = useMemo(() => {
     const set = new Set();
+    const norm = (v) => String(v || '').trim().toLowerCase();
     previousFeedback.forEach(item => {
       if (item.contextId) set.add(item.contextId);
-      // fallback: match by subjectId + teacherId if contextId not present
+      // Fallback (older responses / just-submitted item): same teacher + same subject
+      teacherSubjects.forEach((ctx) => {
+        if (String(ctx.teacherId) !== String(item.teacherId?._id || item.teacherId)) return;
+        const sameSubject = (ctx.subjectId && item.subjectId && String(ctx.subjectId) === String(item.subjectId))
+          || norm(ctx.subjectName) === norm(item.subjectName);
+        if (sameSubject) set.add(ctx.contextId);
+      });
     });
     return set;
-  }, [previousFeedback]);
+  }, [previousFeedback, teacherSubjects]);
 
   const pendingSubjectsCount = useMemo(
     () => teacherSubjects.filter(s => !alreadyReviewedIds.has(s.contextId)).length,
@@ -163,11 +171,15 @@ const TeacherFeedback = () => {
     } else if (subjectStatusFilter === 'reviewed') {
       list = list.filter(s => alreadyReviewedIds.has(s.contextId));
     }
-    if (!searchQuery.trim()) return list;
-    const q = searchQuery.toLowerCase();
-    return list.filter(s =>
-      s.subjectName?.toLowerCase().includes(q) || s.teacherName?.toLowerCase().includes(q)
+    // Teachers still waiting for feedback first, already-submitted ones after (order otherwise kept)
+    const pendingFirst = (arr) => [...arr].sort(
+      (a, b) => Number(alreadyReviewedIds.has(a.contextId)) - Number(alreadyReviewedIds.has(b.contextId))
     );
+    if (!searchQuery.trim()) return pendingFirst(list);
+    const q = searchQuery.toLowerCase();
+    return pendingFirst(list.filter(s =>
+      s.subjectName?.toLowerCase().includes(q) || s.teacherName?.toLowerCase().includes(q)
+    ));
   }, [teacherSubjects, searchQuery, subjectStatusFilter, alreadyReviewedIds]);
 
   const previousSubjectOptions = useMemo(() => {
@@ -309,7 +321,7 @@ const TeacherFeedback = () => {
   return (
     <>
       <div className="p-3 sm:p-4 lg:p-5">
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="grid grid-cols-1 gap-4">
 
           {/* Left column */}
           <div className="min-w-0 space-y-3">
@@ -331,38 +343,32 @@ const TeacherFeedback = () => {
                 {loadError}
               </div>
             )}
-            {!loadError && !feedbackWindow.isOpen && (
-              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-                <Clock className="h-4 w-4 shrink-0" />
-                {feedbackWindow.message || 'Teacher feedback has not started yet.'}
-              </div>
-            )}
 
             {/* Stat cards */}
             <div className="grid grid-cols-3 gap-3">
               {[
                 { value: teacherSubjects.length, label: 'Subjects', icon: BookOpen, tone: 'bg-blue-50 text-blue-600' },
                 { value: pendingSubjectsCount, label: 'Pending', icon: Clock, tone: 'bg-amber-50 text-amber-500' },
-                { value: totalFeedbackGiven, label: 'Reviewed', icon: CheckCircle, tone: 'bg-emerald-50 text-emerald-600' },
+                { value: teacherSubjects.filter((t) => alreadyReviewedIds.has(t.contextId)).length, label: 'Reviewed', icon: CheckCircle, tone: 'bg-emerald-50 text-emerald-600' },
               ].map(({ value, label, icon: Icon, tone }) => (
-                <div key={label} className={`${cardClass} flex items-center gap-3 px-3 py-3 sm:px-4`}>
-                  <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}>
-                    <Icon className="h-5 w-5" />
+                <div key={label} className={`${cardClass} flex items-center gap-2.5 px-3 py-2`}>
+                  <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${tone}`}>
+                    <Icon className="h-4 w-4" />
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-lg font-bold leading-tight text-slate-900">{value}</p>
-                    <p className="truncate text-xs text-slate-500">{label}</p>
+                  <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
+                    <p className="truncate text-xs font-medium text-slate-500 sm:text-sm">{label}</p>
+                    <p className="text-base font-bold leading-tight text-slate-900">{value}</p>
                   </div>
                 </div>
               ))}
             </div>
 
-            {/* Filters + search */}
-            <div className="flex flex-wrap items-center gap-2">
+            {/* Filters + search (hidden while feedback is closed) */}
+            <div className={`flex flex-wrap items-center gap-2 ${!loadError && !feedbackWindow.isOpen ? 'hidden' : ''}`}>
               {[
                 { key: 'all', label: `All (${teacherSubjects.length})` },
                 { key: 'pending', label: `Pending (${pendingSubjectsCount})` },
-                { key: 'reviewed', label: `Reviewed (${totalFeedbackGiven})` },
+                { key: 'reviewed', label: `Reviewed (${teacherSubjects.filter((t) => alreadyReviewedIds.has(t.contextId)).length})` },
               ].map(({ key, label }) => (
                 <button
                   key={key}
@@ -394,8 +400,14 @@ const TeacherFeedback = () => {
               </div>
             </div>
 
-            {/* Teacher list */}
-            {filteredSubjects.length === 0 ? (
+            {/* Teacher list — only while the admin has feedback open */}
+            {!loadError && !feedbackWindow.isOpen ? (
+              <div className={`${cardClass} flex flex-col items-center gap-2 px-4 py-12 text-center`}>
+                <span className="flex h-12 w-12 items-center justify-center rounded-full bg-amber-500 text-white"><Clock className="h-6 w-6" /></span>
+                <p className="text-sm font-semibold text-slate-800">Teacher feedback has not been started by school admin.</p>
+                <p className="text-xs text-slate-500">Your teachers will appear here once feedback opens.</p>
+              </div>
+            ) : filteredSubjects.length === 0 ? (
               <div className={`${cardClass} py-10 text-center`}>
                 <Search className="mx-auto mb-2 h-8 w-8 text-slate-200" />
                 <p className="text-sm font-medium text-slate-600">
@@ -408,55 +420,39 @@ const TeacherFeedback = () => {
                 <p className="mt-0.5 text-xs text-slate-400">Try adjusting your search or filter</p>
               </div>
             ) : (
-              <div className="space-y-2.5">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3">
                 {filteredSubjects.map((subject) => {
                   const isReviewed = alreadyReviewedIds.has(subject.contextId);
-                  const slot = subject.scheduleTimes?.[0];
                   return (
                     <div
                       key={subject.contextId}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => openFeedbackModal(subject)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') openFeedbackModal(subject); }}
-                      className={`${cardClass} flex cursor-pointer items-center gap-3 px-3 py-3 transition-shadow hover:shadow-md sm:px-4`}
+                      role={isReviewed ? undefined : 'button'}
+                      tabIndex={isReviewed ? undefined : 0}
+                      onClick={() => { if (!isReviewed) openFeedbackModal(subject); }}
+                      onKeyDown={(e) => { if (!isReviewed && e.key === 'Enter') openFeedbackModal(subject); }}
+                      className={`${cardClass} flex flex-col p-3 ${isReviewed ? '' : 'cursor-pointer transition-shadow hover:shadow-md'}`}
                     >
-                      <img
-                        src={subject.teacherProfilePic || placeholderAvatar}
-                        alt={subject.teacherName}
-                        className="h-12 w-12 shrink-0 rounded-full bg-slate-100 object-cover sm:h-14 sm:w-14"
-                        onError={(e) => { e.target.src = placeholderAvatar; }}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <h4 className="truncate text-sm font-bold text-slate-900">{subject.teacherName}</h4>
-                        <p className="truncate text-xs text-slate-600">{subject.subjectName}</p>
-                        <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11px] text-slate-500">
-                          <span className="inline-flex items-center gap-1">
-                            <Users className="h-3.5 w-3.5" />
-                            {subject.className}{subject.sectionName ? ` - Section ${subject.sectionName}` : ''}
-                          </span>
-                          {slot && (
-                            <span className="inline-flex items-center gap-1">
-                              <CalendarDays className="h-3.5 w-3.5" />
-                              {slot.dayOfWeek}{slot.time ? ` · ${slot.time}` : ''}
-                            </span>
-                          )}
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <img
+                          src={subject.teacherProfilePic || placeholderAvatar}
+                          alt={subject.teacherName}
+                          className="h-10 w-10 shrink-0 rounded-full bg-slate-100 object-cover"
+                          onError={(e) => { e.target.src = placeholderAvatar; }}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <h4 className="min-w-0 truncate text-sm font-bold text-slate-900">{subject.teacherName}</h4>
+                            {isReviewed && (
+                              // Already submitted for this teacher + subject
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                                <Check className="h-3 w-3" /> Submitted
+                              </span>
+                            )}
+                          </div>
+                          <p className="truncate text-xs text-slate-600">{subject.subjectName}</p>
                         </div>
+                        {!isReviewed && <ChevronRight className="h-5 w-5 shrink-0 text-slate-400" aria-hidden="true" />}
                       </div>
-                      <div className="flex shrink-0 flex-col items-end gap-1.5">
-                        <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${isReviewed ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-600'}`}>
-                          {isReviewed ? 'Reviewed' : 'Feedback not started'}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={!feedbackWindow.isOpen}
-                          onClick={(e) => { e.stopPropagation(); openFeedbackModal(subject); }}
-                          className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {isReviewed ? 'Update Feedback' : 'Give Feedback'}
-                        </button>
-                      </div>
-                      <ChevronRight className="hidden h-4 w-4 shrink-0 text-slate-400 sm:block" />
                     </div>
                   );
                 })}
@@ -464,88 +460,6 @@ const TeacherFeedback = () => {
             )}
           </div>
 
-          {/* Right column */}
-          <div className="space-y-3">
-            <div className={`${cardClass} p-2.5`}>
-              <div className="flex items-center gap-3 rounded-xl bg-emerald-50 px-3 py-3">
-                <ShieldCheck className="h-8 w-8 shrink-0 fill-emerald-500 text-white" />
-                <div>
-                  <p className="text-sm font-bold text-emerald-700">Your privacy is protected</p>
-                  <p className="text-xs leading-snug text-slate-600">Student feedback is submitted anonymously only.</p>
-                </div>
-              </div>
-            </div>
-
-            <div className={`${cardClass} p-3`}>
-              <h3 className="mb-2 flex items-center gap-2 text-sm font-bold text-slate-900">
-                <BarChart3 className="h-4 w-4 text-indigo-600" />
-                Your Feedback Stats
-              </h3>
-              <div className="space-y-2">
-                {[
-                  { value: totalFeedbackGiven, label: 'Total Submitted', icon: Send, tone: 'bg-indigo-100 text-indigo-600' },
-                  { value: `${averageRatingGiven} / 5`, label: 'Avg Rating Given', icon: Star, tone: 'bg-amber-100 text-amber-500', fill: true },
-                  { value: `${responseRate}%`, label: 'Response Rate', icon: PieChart, tone: 'bg-emerald-100 text-emerald-600' },
-                ].map(({ value, label, icon: Icon, tone, fill }) => (
-                  <div key={label} className="flex items-center gap-3 rounded-xl bg-slate-50 px-3 py-2">
-                    <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${tone}`}>
-                      <Icon className={`h-4 w-4 ${fill ? 'fill-amber-400' : ''}`} />
-                    </div>
-                    <div>
-                      <p className="text-base font-bold leading-tight text-slate-900">{value}</p>
-                      <p className="text-[11px] text-slate-500">{label}</p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className={`${cardClass} p-3`}>
-              <div className="mb-1 flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <FileText className="h-4 w-4 text-indigo-600" />
-                  Previous Feedback
-                </h3>
-                {filteredPreviousFeedback.length > 4 && (
-                  <button type="button" onClick={() => setShowPreviousFeedback((v) => !v)} className="text-xs font-semibold text-indigo-600 hover:text-indigo-800">
-                    {showPreviousFeedback ? 'Show less' : 'View all'}
-                  </button>
-                )}
-              </div>
-              {showPreviousFeedback && previousSubjectOptions.length > 1 && (
-                <select
-                  value={filterSubject}
-                  onChange={(e) => setFilterSubject(e.target.value)}
-                  className="mb-1 mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs outline-none focus:ring-2 focus:ring-indigo-100"
-                >
-                  <option value="all">All Subjects</option>
-                  {previousSubjectOptions.map((name) => <option key={name} value={name}>{name}</option>)}
-                </select>
-              )}
-              {visiblePrevious.length === 0 ? (
-                <p className="py-6 text-center text-xs text-slate-400">No feedback submitted yet.</p>
-              ) : (
-                <div className={`divide-y divide-slate-100 ${showPreviousFeedback ? 'max-h-80 overflow-y-auto' : ''}`}>
-                  {visiblePrevious.map((item) => (
-                    <div key={item.id} className="flex items-center gap-2.5 py-2">
-                      <img
-                        src={avatarFor(item)}
-                        alt={item.teacherName}
-                        className="h-10 w-10 shrink-0 rounded-full bg-slate-100 object-cover"
-                        onError={(e) => { e.target.src = placeholderAvatar; }}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-xs font-semibold text-slate-900">{item.teacherName}</p>
-                        <p className="truncate text-[11px] text-slate-500">{item.subjectName}</p>
-                        <p className="text-[11px] text-slate-400">{formatShortDate(item.createdAt)}</p>
-                      </div>
-                      <span className="shrink-0 rounded-md bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">Submitted</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
         </div>
       </div>
 

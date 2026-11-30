@@ -1230,7 +1230,17 @@ const StudentChat = ({ onChatOpenChange } = {}) => {
           localStorage.setItem(LAST_STUDENT_CHAT_ME_KEY, String(meData.id));
           writeChatCache(chatCacheKeys.me(meData.id), meData);
         }
-        const identity = await ensureE2EEIdentity({ userId: meData?.id, apiFetch });
+        // Encryption keys must never block the chat list: on devices where the
+        // browser's crypto API is unavailable or slow (some tablets, or the app
+        // opened over plain http on the LAN) key setup throws, and the threads
+        // below were never loaded. Load them anyway; messages show their
+        // "encrypted" placeholder until keys are available.
+        let identity = null;
+        try {
+          identity = await ensureE2EEIdentity({ userId: meData?.id, apiFetch });
+        } catch (err) {
+          console.warn('[chat] encryption keys unavailable on this device:', err?.message || err);
+        }
         privateKeyRef.current = identity?.privateKey || '';
         const threadsCacheKey = chatCacheKeys.threads(meData?.id);
         const cachedThreads = readChatCache(threadsCacheKey, THREADS_CACHE_TTL_MS);
@@ -1879,7 +1889,7 @@ const StudentChat = ({ onChatOpenChange } = {}) => {
       )}
 
       {/* On phones the thread list sits above the fixed bottom nav, so it gets the viewport minus the nav; an open thread hides the nav and takes the full height. */}
-      <div className={`${isMobileView && !activeThreadId ? 'h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-4.5rem)]' : 'h-[100dvh]'} lg:h-full flex items-center justify-center p-0 sm:p-4 lg:p-3 overflow-hidden`}>
+      <div className={`${isMobileView && !activeThreadId ? 'h-[calc(100dvh-4rem)] sm:h-[calc(100dvh-4.5rem)]' : 'h-[100dvh]'} md:h-full lg:h-full flex items-center justify-center p-0 sm:p-4 lg:p-3 overflow-hidden`}>
         <div className="w-full h-full sm:h-full lg:h-full flex overflow-hidden rounded-none sm:rounded-[28px] border border-white/70 bg-white shadow-[0_12px_40px_rgba(15,23,42,0.08)]">
 
         {/* ── Sidebar ─────────────────────────────────────────────────────── */}
