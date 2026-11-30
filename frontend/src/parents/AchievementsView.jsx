@@ -2,18 +2,15 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AchievementGallery } from '../components/AchievementsView';
 import { useSharedChildSelection } from './ChildSwitcher';
-import { parentApiJson } from './parentApi';
+import { parentApiFetch, parentApiJson } from './parentApi';
 
 /* ---------- client cache (stale-while-revalidate, per login) ----------
- * memory → localStorage (24h) → network. Anything older than FRESH_MS is shown
- * instantly and refreshed in the background. The server also caches the
- * endpoint for 60s per parent. */
-const FRESH_MS = 60 * 1000;
+ * Show cached achievements while refreshing on each visit. */
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const cacheKey = () => {
   let t = '';
   try { t = localStorage.getItem('token') || ''; } catch { /* ignore */ }
-  return `parent:achievements:v3:${t.slice(-16)}`;
+  return `parent:achievements:v4:${t.slice(-16)}`;
 };
 let memCache = null;
 const inflight = new Map();
@@ -36,23 +33,19 @@ const AchievementsView = () => {
   const initial = readCache()?.data;
   const [childrenReports, setChildrenReports] = useState(initial?.children || []);
   const [school, setSchool] = useState(initial?.school || {});
-  const [loading, setLoading] = useState(!initial);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const load = useCallback(async (force = false) => {
-    const cached = readCache();
-    if (!force && cached && Date.now() - cached.at < FRESH_MS) {
-      setChildrenReports(cached.data.children || []);
-      setSchool(cached.data.school || {});
-      setLoading(false);
-      return;
-    }
-    if (!cached) setLoading(true);
+  const load = useCallback(async () => {
+    setLoading(true);
     setError('');
     try {
       const key = cacheKey();
       if (!inflight.has(key)) {
-        const request = parentApiJson('/api/parent/auth/achievements', {}, navigate)
+        const request = parentApiJson('/api/parent/auth/achievements', {
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-cache' },
+        }, navigate)
           .finally(() => inflight.delete(key));
         inflight.set(key, request);
       }
@@ -66,7 +59,7 @@ const AchievementsView = () => {
       setSchool(data?.school || {});
       writeCache({ children, school: data?.school || {} });
     } catch (err) {
-      if (!cached) setError(err.message || 'Unable to load achievements');
+      setError(err.message || 'Unable to load achievements');
     } finally {
       setLoading(false);
     }
@@ -80,6 +73,16 @@ const AchievementsView = () => {
   );
   const [, , selectedOption] = useSharedChildSelection(childOptions);
   const child = childrenReports.find((c) => String(c.studentId) === selectedOption?.id);
+  const hasAchievements = Boolean(child?.achievements?.length);
+  const fetchUploadedCertificate = (achievement) => {
+    const achievementId = achievement._id || achievement.id;
+    if (!child?.studentId || !achievementId) return fetch(achievement.certificateUrl);
+    return parentApiFetch(
+      `/api/parent/auth/achievements/${encodeURIComponent(child.studentId)}/${encodeURIComponent(achievementId)}/certificate`,
+      {},
+      navigate,
+    );
+  };
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -88,11 +91,12 @@ const AchievementsView = () => {
         achievements={child?.achievements || []}
         academicContext={child?.academicContext}
         student={{ name: child?.studentName, grade: child?.grade }}
-        profile={{ schoolName: school.name, schoolLogo: school.logo }}
+        profile={{ schoolName: school.name, schoolLogo: school.logo, principalName: school.principalName }}
         classTeacherName={child?.classTeacher}
-        loading={loading}
-        error={error}
-        onRetry={() => load(true)}
+        loading={(loading && !hasAchievements) || (childrenReports.length > 0 && !child)}
+        error={hasAchievements ? '' : error}
+        onRetry={load}
+        fetchUploadedCertificate={fetchUploadedCertificate}
         isParent
       />
     </div>

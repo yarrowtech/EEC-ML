@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { createPortal } from 'react-dom';
+import toast from 'react-hot-toast';
 import { fetchCachedJson, peekCachedJson } from '../utils/studentApiCache';
 import { useStudentDashboard } from './StudentDashboardContext';
 
@@ -56,15 +57,94 @@ const EmptyState = ({ Icon = CircleSlash, title, hint }) => (
 /* ------------------------------------------------------------------ */
 
 const isPdfUrl = (url = '') => /\.pdf(\?|$)/i.test(String(url));
+const CERTIFICATE_EXTENSIONS = {
+  'application/pdf': 'pdf',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
+};
+
+const saveCertificate = (url, filename) => {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+};
+
+const renderCertificateImage = ({ item, studentName, schoolName, classTeacherName, principalName, logo }) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1200;
+  canvas.height = 848;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Certificate canvas is unavailable');
+
+  const width = canvas.width;
+  const height = canvas.height;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#5b21b6';
+  for (const x of [0, width]) {
+    for (const y of [0, height]) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + (x === 0 ? 145 : -145), y);
+      ctx.lineTo(x, y + (y === 0 ? 145 : -145));
+      ctx.fill();
+    }
+  }
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(24, 24, width - 48, height - 48);
+
+  ctx.textAlign = 'center';
+  const text = (value, x, y, font, color = '#4c1d95', maxWidth = 980) => {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.fillText(value, x, y, maxWidth);
+  };
+  const center = width / 2;
+  text(schoolName || '', center, 120, 'bold 38px Georgia');
+  if (logo?.complete && logo.naturalWidth && logo.naturalHeight) {
+    const scale = Math.min(106 / logo.naturalWidth, 86 / logo.naturalHeight);
+    const logoWidth = logo.naturalWidth * scale;
+    ctx.drawImage(logo, center - logoWidth / 2, 145, logoWidth, logo.naturalHeight * scale);
+  }
+  text('Certificate', center, 302, 'bold 66px Georgia');
+  text('of Achievement', center, 347, 'bold 32px Georgia');
+  text('This is to certify that', center, 417, '24px sans-serif', '#475569');
+  text(studentName || 'Student', center, 481, 'italic bold 48px Georgia', '#6d28d9');
+  text('has been awarded', center, 534, '24px sans-serif', '#475569');
+  text(item?.title || 'Achievement', center, 586, 'bold 36px sans-serif', '#0f172a');
+  text(`on ${formatDate(item?.date)}.`, center, 629, '24px sans-serif', '#475569');
+
+  const signature = (name, role, x) => {
+    text(name || '', x, 723, 'italic bold 28px Georgia', '#5b21b6', 310);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x - 155, 738);
+    ctx.lineTo(x + 155, 738);
+    ctx.stroke();
+    text(role, x, 768, '22px sans-serif', '#475569');
+  };
+  signature(classTeacherName, 'Class Teacher', 315);
+  signature(principalName, 'Principal', 885);
+  return canvas.toDataURL('image/png');
+};
 
 const GeneratedCertificate = React.forwardRef(({ item, studentName, schoolName, schoolLogo, classTeacherName, principalName }, ref) => (
-  <div ref={ref} className="relative aspect-[1.414/1] w-full overflow-hidden rounded-lg bg-white">
+  <div ref={ref} className="relative aspect-[1.414/1] w-full overflow-hidden rounded-lg bg-white text-[#0f172a]">
     {/* violet corners + gold frame */}
-    <div className="absolute -left-10 -top-10 h-24 w-24 rotate-45 bg-violet-800" />
-    <div className="absolute -right-10 -top-10 h-24 w-24 rotate-45 bg-violet-800" />
-    <div className="absolute -bottom-10 -left-10 h-24 w-24 rotate-45 bg-violet-800" />
-    <div className="absolute -bottom-10 -right-10 h-24 w-24 rotate-45 bg-violet-800" />
-    <div className="absolute inset-2 rounded-md border-2 border-amber-400" />
+    <div className="absolute -left-10 -top-10 h-24 w-24 rotate-45 bg-[#5b21b6]" />
+    <div className="absolute -right-10 -top-10 h-24 w-24 rotate-45 bg-[#5b21b6]" />
+    <div className="absolute -bottom-10 -left-10 h-24 w-24 rotate-45 bg-[#5b21b6]" />
+    <div className="absolute -bottom-10 -right-10 h-24 w-24 rotate-45 bg-[#5b21b6]" />
+    <div className="absolute inset-2 rounded-md border-2 border-[#fbbf24]" />
     <div className="relative flex h-full flex-col items-center justify-center px-[10%] text-center">
       {/* School name arched over the logo (like a board certificate) */}
       {schoolName ? (
@@ -79,26 +159,26 @@ const GeneratedCertificate = React.forwardRef(({ item, studentName, schoolName, 
           </svg>
           {schoolLogo
             ? <img src={schoolLogo} alt="" crossOrigin="anonymous" className="absolute bottom-[2%] left-1/2 h-[46%] w-auto -translate-x-1/2 object-contain" />
-            : <Trophy className="absolute bottom-[4%] left-1/2 h-[38%] w-auto -translate-x-1/2 text-amber-500" strokeWidth={1.8} />}
+            : <Trophy className="absolute bottom-[4%] left-1/2 h-[38%] w-auto -translate-x-1/2 text-[#f59e0b]" strokeWidth={1.8} />}
         </div>
       ) : (
-        <Trophy className="h-[9%] w-[9%] text-amber-500" strokeWidth={1.8} />
+        <Trophy className="h-[9%] w-[9%] text-[#f59e0b]" strokeWidth={1.8} />
       )}
-      <p className="mt-1 text-[clamp(14px,4.2cqw,30px)] font-extrabold leading-none text-violet-900" style={{ fontSize: 'clamp(14px, 3.4vw, 26px)' }}>Certificate</p>
-      <p className="text-[clamp(10px,1.8vw,15px)] font-bold text-violet-900">of Achievement</p>
-      <p className="mt-2 text-[clamp(8px,1.2vw,11px)] text-slate-600">This is to certify that</p>
-      <p className="mt-1 border-b border-violet-300 px-4 pb-0.5 font-serif text-[clamp(13px,2.6vw,22px)] italic font-bold text-violet-700">{studentName || 'Student'}</p>
-      <p className="mt-2 text-[clamp(8px,1.2vw,11px)] text-slate-600">has been awarded</p>
-      <p className="text-[clamp(9px,1.4vw,13px)] font-bold text-slate-900">{item?.title || 'Achievement'}</p>
-      <p className="text-[clamp(8px,1.2vw,11px)] text-slate-600">on {formatDate(item?.date)}.</p>
-      <div className="mt-[4%] flex w-full items-end justify-between text-[clamp(7px,1vw,10px)] text-slate-600">
+      <p className="mt-1 text-[clamp(14px,4.2cqw,30px)] font-extrabold leading-none text-[#4c1d95]" style={{ fontSize: 'clamp(14px, 3.4vw, 26px)' }}>Certificate</p>
+      <p className="text-[clamp(10px,1.8vw,15px)] font-bold text-[#4c1d95]">of Achievement</p>
+      <p className="mt-2 text-[clamp(8px,1.2vw,11px)] text-[#475569]">This is to certify that</p>
+      <p className="mt-1 border-b border-[#c4b5fd] px-4 pb-0.5 font-serif text-[clamp(13px,2.6vw,22px)] italic font-bold text-[#6d28d9]">{studentName || 'Student'}</p>
+      <p className="mt-2 text-[clamp(8px,1.2vw,11px)] text-[#475569]">has been awarded</p>
+      <p className="text-[clamp(9px,1.4vw,13px)] font-bold text-[#0f172a]">{item?.title || 'Achievement'}</p>
+      <p className="text-[clamp(8px,1.2vw,11px)] text-[#475569]">on {formatDate(item?.date)}.</p>
+      <div className="mt-[4%] flex w-full items-end justify-between text-[clamp(7px,1vw,10px)] text-[#475569]">
         <span className="flex flex-col items-center">
-          <span className="px-3 font-serif font-semibold italic text-violet-800">{classTeacherName || ' '}</span>
-          <span className="border-t border-slate-400 px-3 pt-0.5">Class Teacher</span>
+          <span className="px-3 font-serif font-semibold italic text-[#5b21b6]">{classTeacherName || ' '}</span>
+          <span className="border-t border-[#94a3b8] px-3 pt-0.5">Class Teacher</span>
         </span>
         <span className="flex flex-col items-center">
-          <span className="px-3 font-serif font-semibold italic text-violet-800">{principalName || ' '}</span>
-          <span className="border-t border-slate-400 px-3 pt-0.5">Principal</span>
+          <span className="px-3 font-serif font-semibold italic text-[#5b21b6]">{principalName || ' '}</span>
+          <span className="border-t border-[#94a3b8] px-3 pt-0.5">Principal</span>
         </span>
       </div>
     </div>
@@ -164,7 +244,7 @@ const AchievementsView = () => {
 };
 
 export const AchievementGallery = ({
-  achievements, academicContext, student, profile, classTeacherName, loading, error, onRetry, isParent = false,
+  achievements, academicContext, student, profile, classTeacherName, loading, error, onRetry, fetchUploadedCertificate, isParent = false,
 }) => {
   const location = useLocation();
   const targetAchievementId = new URLSearchParams(location.search).get('achievementId') || '';
@@ -257,15 +337,37 @@ export const AchievementGallery = ({
 
   const downloadCertificate = async () => {
     if (!selected || downloading) return;
-    if (certUrl) { window.open(certUrl, '_blank', 'noopener,noreferrer'); return; }
+    const filename = String(selected.title || 'certificate').replace(/[^\w-]+/g, '_');
     setDownloading(true);
     try {
-      const { default: html2canvas } = await import('html2canvas');
-      const canvas = await html2canvas((fullscreen ? certBigRef : certRef).current, { scale: 2, backgroundColor: '#ffffff', useCORS: true });
-      const link = document.createElement('a');
-      link.href = canvas.toDataURL('image/png');
-      link.download = `${String(selected.title || 'certificate').replace(/[^\w-]+/g, '_')}.png`;
-      link.click();
+      if (certUrl) {
+        const response = await (fetchUploadedCertificate ? fetchUploadedCertificate(selected) : fetch(certUrl));
+        if (!response.ok) throw new Error('Unable to fetch uploaded certificate');
+        const blob = await response.blob();
+        const extension = CERTIFICATE_EXTENSIONS[blob.type]
+          || certUrl.match(/\.(pdf|jpe?g|png|webp|gif|heic|heif)(?:[?#]|$)/i)?.[1]
+          || 'pdf';
+        const url = URL.createObjectURL(blob);
+        try {
+          saveCertificate(url, `${filename}.${extension}`);
+        } finally {
+          setTimeout(URL.revokeObjectURL.bind(URL, url), 1000);
+        }
+        return;
+      }
+
+      const preview = (fullscreen ? certBigRef : certRef).current;
+      const image = renderCertificateImage({
+        item: selected,
+        studentName: student?.name,
+        schoolName: profile?.schoolName,
+        classTeacherName,
+        principalName: profile?.principalName,
+        logo: preview?.querySelector('img'),
+      });
+      saveCertificate(image, `${filename}.png`);
+    } catch {
+      toast.error(certUrl ? 'Unable to retrieve the uploaded certificate.' : 'Unable to render the certificate image.');
     } finally {
       setDownloading(false);
     }
@@ -277,7 +379,7 @@ export const AchievementGallery = ({
     ) : certUrl && isPdfUrl(certUrl) ? (
       <iframe src={certUrl} title="Certificate" className={`w-full rounded-lg border-0 ${big ? 'h-[85vh]' : 'aspect-[1.414/1]'}`} />
     ) : (
-      <GeneratedCertificate ref={big ? certBigRef : certRef} item={selected} studentName={student?.name} schoolName={String(profile?.schoolName || '').trim()} schoolLogo={String(profile?.schoolLogo || '').trim()} classTeacherName={(isParent && selected?.issuer) || classTeacherName} principalName={String(profile?.principalName || '').trim()} />
+      <GeneratedCertificate ref={big ? certBigRef : certRef} item={selected} studentName={student?.name} schoolName={String(profile?.schoolName || '').trim()} schoolLogo={String(profile?.schoolLogo || '').trim()} classTeacherName={classTeacherName} principalName={String(profile?.principalName || '').trim()} />
     )
   );
 

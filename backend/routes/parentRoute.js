@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const ParentUser = require('../models/ParentUser');
 const { isParentLoginBlocked, PARENT_BLOCKED_MESSAGE } = require('../utils/parentArchiveSync');
@@ -1051,6 +1052,44 @@ router.post('/reset-first-password', rateLimit({ windowMs: 60 * 1000, max: 20, k
   }
 });
 
+router.get('/achievements/:studentId/:achievementId/certificate', authParent, async (req, res) => {
+  try {
+    const { studentId, achievementId } = req.params;
+    if (!mongoose.isValidObjectId(studentId) || !mongoose.isValidObjectId(achievementId)) {
+      return res.status(400).json({ error: 'Invalid certificate ID' });
+    }
+    const parent = await ParentUser.findById(req.user.id).select('schoolId campusId childrenIds').lean();
+    if (!parent?.schoolId || !parent.childrenIds?.some((id) => String(id) === studentId)) {
+      return res.status(404).json({ error: 'Certificate not found' });
+    }
+    const student = await StudentUser.findOne({
+      _id: studentId,
+      schoolId: parent.schoolId,
+      ...(parent.campusId ? { campusId: parent.campusId } : {}),
+    }).select('achievements').lean();
+    const storedUrl = student?.achievements?.find((item) => String(item._id) === achievementId)?.certificateUrl;
+    if (!storedUrl) return res.status(404).json({ error: 'Certificate not found' });
+
+    const url = new URL(storedUrl);
+    if (url.protocol !== 'https:' || !/(^|\.)cloudinary\.com$/i.test(url.hostname)) {
+      return res.status(502).json({ error: 'Certificate source unavailable' });
+    }
+    const file = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
+    if (!file.ok) return res.status(502).json({ error: 'Certificate source unavailable' });
+    const buffer = Buffer.from(await file.arrayBuffer());
+    res.set({
+      'Content-Type': file.headers.get('content-type') || 'application/octet-stream',
+      'Content-Disposition': 'attachment',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return res.send(buffer);
+  } catch (err) {
+    req.log?.warn?.({ err }, 'Unable to download parent achievement certificate');
+    return res.status(502).json({ error: 'Unable to retrieve the uploaded certificate' });
+  }
+});
+
 router.get('/achievements', authParent, childrenProfileCache.cache, async (req, res) => {
   try {
     const parent = await ParentUser.findById(req.user.id)
@@ -1150,14 +1189,20 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
       };
     }));
 
-    // School name/logo for the auto-generated certificate (when no file was uploaded).
+    // Letterhead and principal for generated certificates.
     const School = require('../models/School');
-    const schoolDoc = await School.findById(schoolId).select('name logo').lean();
+    const Principal = require('../models/Principal');
+    const principalFilter = campusId ? { schoolId, campusId: { $in: [campusId, null] } } : { schoolId };
+    const [schoolDoc, principal] = await Promise.all([
+      School.findById(schoolId).select('name logo').lean(),
+      Principal.findOne(principalFilter).sort({ updatedAt: -1, createdAt: -1 }).select('name').lean(),
+    ]);
     const logo = schoolDoc?.logo;
     res.json({
       school: {
         name: schoolDoc?.name || '',
         logo: logo?.secure_url || logo?.url || (typeof logo === 'string' ? logo : ''),
+        principalName: String(principal?.name || '').trim(),
       },
       children: childrenAchievements,
       meta: { childCount: childrenAchievements.length }

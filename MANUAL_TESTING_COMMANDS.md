@@ -727,7 +727,8 @@ Open the parent sidebar and verify that School Calendar is absent.
 
 1. Open `/parents/achievements` on desktop and select an achievement. Verify the certificate opens beside the list. On mobile, tap an achievement to open its certificate fullscreen.
 2. Filter by category and class and search by title. Verify achievements from previous sessions appear when their classes are selected.
-3. Try **Download** with an uploaded certificate and a generated certificate. Switch children and verify the list and certificate update to the selected child.
+3. Select **Download** for an uploaded certificate and verify the saved file keeps its type. Download a generated certificate from its preview and fullscreen view and verify it opens as a PNG. Switch children and verify the list and certificate update to the selected child.
+4. Visit the page after an award is added to a previously empty gallery. Verify it appears without a hard refresh. In the generated certificate, verify the principal and class teacher names appear above their role labels.
 
 ## Student syllabus by academic session
 
