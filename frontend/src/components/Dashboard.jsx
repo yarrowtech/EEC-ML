@@ -7,6 +7,7 @@ import Header from './Header';
 import DashboardHome from './DashboardHome';
 import { StudentDashboardProvider, useStudentDashboard } from './StudentDashboardContext';
 import MobileBottomNav from './MobileBottomNav';
+import { recordPageVisit } from '../utils/studentPageUsage';
 import useDocumentTitle from '../hooks/useDocumentTitle';
 
 // Lazy-loaded: each of these is only fetched when the student actually opens
@@ -15,6 +16,7 @@ import useDocumentTitle from '../hooks/useDocumentTitle';
 const AttendanceView = lazy(() => import('./AttendanceView'));
 const RoutineView = lazy(() => import('./RoutineView'));
 const AssignmentView = lazy(() => import('./AssignmentView'));
+const VirtualLab = lazy(() => import('./VirtualLab'));
 const CoursesView = lazy(() => import('./CoursesView'));
 const ResultsView = lazy(() => import('./ResultsView'));
 const AchievementsView = lazy(() => import('./AchievementsView'));
@@ -56,6 +58,9 @@ const VIEW_TITLES = {
   assignments: 'Assignments',
   'long-answer': 'Long Answer',
   'assignments-journal': 'Journal',
+  'assignments-practice': 'Practice Questions',
+  'assignments-lab': 'Virtual Lab',
+  'assignments-flashcards': 'Flashcards',
   'assignments-academic-alcove': 'Community Wall',
   'study-materials': 'Study Materials',
   'practice-papers': 'Practice Papers',
@@ -64,6 +69,7 @@ const VIEW_TITLES = {
   routine: 'Timetable',
   schedule: 'Timetable',
   exams: 'Exams',
+  'admit-cards': 'Admit Cards',
   holidays: 'Holidays',
   'lesson-plan-status': 'Lesson Plan Status',
   courses: 'Courses',
@@ -153,6 +159,18 @@ const normalizeViewFromPath = (pathname) => {
   return 'dashboard';
 };
 
+// View wrappers live at module level: defining them inline inside
+// DashboardContent made a brand-new component type on every render, so each
+// context update (notification / chat / reminder polling) unmounted and
+// remounted the whole page — the constant "refreshing" flash.
+const SchoolAssignmentView = (props) => <AssignmentView {...props} defaultType="school" />;
+const PracticeAssignmentView = (props) => <AssignmentView {...props} defaultType="eec" />;
+const FlashcardAssignmentView = (props) => <AssignmentView {...props} defaultType="flashcard" />;
+const JournalAssignmentView = React.forwardRef((props, ref) => (
+  <AssignmentView {...props} ref={ref} defaultType="journal" />
+));
+JournalAssignmentView.displayName = 'JournalAssignmentView';
+
 // `useStudentDashboard()` only sees data from an ancestor `StudentDashboardProvider` —
 // it must be rendered as a child of the provider, not a sibling that merely
 // renders the provider itself. `Dashboard` (below) supplies that provider;
@@ -160,9 +178,16 @@ const normalizeViewFromPath = (pathname) => {
 const DashboardContent = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  // Start open on desktop so the sidebar never renders collapsed and then
+  // springs open after the first effect.
+  const [sidebarOpen, setSidebarOpen] = useState(
+    () => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : false)
+  );
   const [showOnboarding, setShowOnboarding] = useState(false);
-  const [isChatBoxOpen, setIsChatBoxOpen] = useState(false);
+  const [chatThreadOpen, setIsChatBoxOpen] = useState(false);
+  // An open conversation takes over the whole screen only on phones/tablets;
+  // on desktop the chat stays inside the normal layout (header + sidebar).
+  const isChatBoxOpen = chatThreadOpen && typeof window !== 'undefined' && window.innerWidth < 1024;
   const journalRef = useRef(null);
   const wasDesktopRef = useRef(
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
@@ -177,18 +202,54 @@ const DashboardContent = () => {
   const effectiveView = normalizeViewFromPath(location.pathname);
 
   useDocumentTitle(VIEW_TITLES[effectiveView] || 'Student');
+  // Remember which pages this student uses, for personalised Quick Links
+  useEffect(() => { recordPageVisit(effectiveView); }, [effectiveView]);
 
   // These views manage their own full-height internal layout (e.g. a sticky
   // composer pinned to the bottom) instead of flowing/scrolling like a normal
   // page, so they skip the trailing bottom-nav spacer and get flex-1/min-h-0
   // treatment to receive a definite height from their ancestors.
+  // Topic reader scrolls inside its own panel on desktop (so its left nav can stay put).
+  const isTopicReaderPath = location.pathname.includes('/smart-learning-courses/subject/') && location.pathname.includes('/topic/') && !location.pathname.includes('/assessment/');
+  const isSubjectChaptersPath = /\/smart-learning-courses\/subject\/[^/]+\/?$/.test(location.pathname);
+  const isSubjectsOverviewPath = /\/student\/smart-learning-courses\/?$/.test(location.pathname);
+  const isAiTutorPath = /\/student\/(learning|smart-learning|smart-learning-tutor)\/?$/.test(location.pathname);
+  // AI tutor: the portal top bar only on phones/tablets (desktop tutor has its own header)
+  const hideHeaderForTutor = isAiTutorPath && typeof window !== 'undefined' && window.innerWidth >= 1024;
+  const isContainedLearningPage = isSubjectsOverviewPath || isSubjectChaptersPath || isAiTutorPath || /\/student\/(study-materials|practice-papers|routine|assignments-lab|lesson-plan-status|holidays|noticeboard|chat|communication|meetings|complaints|achievements)\/?$/.test(location.pathname);
+  // Community Wall has its own page header — hide the portal header there.
+  const isCommunityWallPath = /\/student\/assignments-academic-alcove\/?$/.test(location.pathname);
   const isFullscreenView = effectiveView === 'excuse-letter'
+    || (isTopicReaderPath && typeof window !== 'undefined' && window.innerWidth >= 1024)
     || effectiveView === 'assignments-journal'
-    || (effectiveView === 'chat' && isChatBoxOpen);
+    || (effectiveView === 'chat' && isChatBoxOpen)
+    // Desktop chat fills the viewport (no page scroll) so it lines up with the sidebar.
+    || ((effectiveView === 'chat' || effectiveView === 'communication') && typeof window !== 'undefined' && window.innerWidth >= 1024);
 
   // Chat has its own compact "Messages" header, so the app header is just
   // redundant vertical space on small screens — keep it on desktop/tablet.
   const isChatView = effectiveView === 'chat' || effectiveView === 'communication';
+
+  // Chat gets the full width on desktop: collapse the sidebar on entering it and
+  // restore the previous state when leaving.
+  // The topic content reader also gets the full width (collapsed sidebar).
+  const isTopicReaderView = /\/smart-learning-courses\/subject\/[^/]+\/topic\/[^/]+\/?$/.test(location.pathname);
+  const collapseSidebarView = isChatView || isTopicReaderView;
+  const sidebarBeforeChatRef = useRef(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.innerWidth < 1024) return;
+    if (collapseSidebarView) {
+      if (sidebarBeforeChatRef.current === null) {
+        setSidebarOpen((open) => {
+          sidebarBeforeChatRef.current = open;
+          return false;
+        });
+      }
+    } else if (sidebarBeforeChatRef.current !== null) {
+      setSidebarOpen(sidebarBeforeChatRef.current);
+      sidebarBeforeChatRef.current = null;
+    }
+  }, [collapseSidebarView]);
 
   // Fade/remount key for the content area: LearningHub tabs share one key so
   // its own tab bar stays mounted while only its content swaps underneath.
@@ -199,15 +260,8 @@ const DashboardContent = () => {
       if (typeof window === 'undefined') return;
       const isDesktop = window.innerWidth >= 1024;
 
-      // Set initial state by viewport after login/mount.
-      if (!wasDesktopRef.current && !isDesktop) {
-        setSidebarOpen(false);
-      }
-      if (wasDesktopRef.current && isDesktop) {
-        setSidebarOpen(true);
-      }
-
-      // Only force toggle when crossing breakpoint.
+      // Only change it when crossing the breakpoint — any other resize keeps
+      // whatever the user chose (so a manual collapse stays collapsed).
       if (wasDesktopRef.current !== isDesktop) {
         setSidebarOpen(isDesktop);
         wasDesktopRef.current = isDesktop;
@@ -241,14 +295,14 @@ const DashboardContent = () => {
 
   // Define view components in an object for cleaner code
   const viewComponents = {
-    dashboard: (props) => <DashboardHome {...props} setActiveView={setActiveView} />,
-    home: (props) => <DashboardHome {...props} setActiveView={setActiveView} />,
+    dashboard: DashboardHome,
+    home: DashboardHome,
     learning: LearningHub,
     'smart-learning': LearningHub,
     'smart-learning-courses': LearningHub,
     'smart-learning-courses-reference': LearningHub,
     'smart-learning-tutor': LearningHub,
-    academics: (props) => <AssignmentView {...props} defaultType="school" />,
+    academics: SchoolAssignmentView,
     attendance: AttendanceView,
     routine: RoutineView,
     schedule: RoutineView,
@@ -256,9 +310,13 @@ const DashboardContent = () => {
     'admit-cards': AdmitCardsView,
     holidays: HolidayListView,
     'lesson-plan-status': LessonPlanStatusView,
-    assignments: (props) => <AssignmentView {...props} defaultType="school" />,
+    assignments: SchoolAssignmentView,
     'long-answer': LongAnswerAssessment,
-    'assignments-journal': (props) => <AssignmentView {...props} ref={journalRef} defaultType="journal" />,
+    'assignments-journal': JournalAssignmentView,
+    'assignments-practice': PracticeAssignmentView,
+    // Teacher-made experiments: subjects → chapters → topics → experiments.
+    'assignments-lab': VirtualLab,
+    'assignments-flashcards': FlashcardAssignmentView,
     'assignments-academic-alcove': StudentCommunityWall,
     'study-materials': LearningHub,
     'practice-papers': LearningHub,
@@ -291,6 +349,17 @@ const DashboardContent = () => {
     }
   }, [effectiveView, location.pathname, navigate]);
 
+  // Upright tablet (768–1023px): full-width top bar above the icon rail.
+  const TABLET_PORTRAIT_QUERY = '(min-width: 768px) and (max-width: 1023.98px)';
+  const [isTabletPortrait, setIsTabletPortrait] = useState(() => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(TABLET_PORTRAIT_QUERY).matches);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia(TABLET_PORTRAIT_QUERY);
+    const onChange = () => setIsTabletPortrait(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
   const renderContent = () => {
     const Component = viewComponents[effectiveView];
 
@@ -298,6 +367,7 @@ const DashboardContent = () => {
       return (
         <Component
           key={pageKey}
+          ref={effectiveView === 'assignments-journal' ? journalRef : undefined}
           setActiveView={setActiveView}
           onChatOpenChange={setIsChatBoxOpen}
         />
@@ -309,18 +379,35 @@ const DashboardContent = () => {
 
   return (
     <>
-      <div className="min-h-screen w-full bg-gray-50 flex relative overflow-hidden">
+      <div className="flex h-dvh min-h-dvh w-full flex-col overflow-hidden bg-gray-200/80">
+        {/* Upright tablet: the top bar runs the full width of the screen, edge to edge,
+            above the icon rail and the page (a divider underneath). */}
+        {/* Tablets show the top bar on Messages too */}
+        {isTabletPortrait && !isTopicReaderPath && !hideHeaderForTutor && !isCommunityWallPath && effectiveView !== 'assignments-journal' && (
+          <div className="relative z-40 shrink-0">
+            <Header
+              sidebarOpen={sidebarOpen}
+              setSidebarOpen={setSidebarOpen}
+              onOpenProfile={() => navigate('/student/profile')}
+            />
+          </div>
+        )}
+        <div className="relative flex min-h-0 w-full flex-1">
         <Sidebar
           activeView={effectiveView}
           isOpen={sidebarOpen}
           setIsOpen={setSidebarOpen}
         />
         <div
-          className={`flex-1 flex flex-col h-screen transition-all duration-300 ${sidebarOpen ? '' : ''
-            } ${isFullscreenView ? 'overflow-hidden' : 'overflow-y-auto custom-scrollbar'}`}
+          className={`flex-1 flex flex-col h-full min-h-0 min-w-0 transition-all duration-300 ${sidebarOpen ? '' : ''
+            } ${isFullscreenView || isContainedLearningPage ? 'overflow-hidden' : 'overflow-y-auto custom-scrollbar'} ${effectiveView === 'attendance' ? 'lg:overflow-hidden lg:max-[1025px]:portrait:overflow-y-auto' : ''}`}
         >
-          {!isChatBoxOpen && (
-            <div className={isChatView ? 'hidden lg:block' : ''}>
+          {/* The sticky element must be the header's wrapper (a direct child of
+              the scroll container) — sticky on <header> alone did nothing
+              because its parent was exactly the header's height. */}
+          {/* The topic reader is a focused full-height view — no portal header. */}
+          {!isTabletPortrait && effectiveView !== 'chat' && !isChatBoxOpen && !isTopicReaderPath && !hideHeaderForTutor && !isCommunityWallPath && effectiveView !== 'assignments-journal' && (
+            <div className={`sticky top-0 z-40 ${isChatView ? 'hidden lg:block' : ''}`}>
               <Header
                 sidebarOpen={sidebarOpen}
                 setSidebarOpen={setSidebarOpen}
@@ -334,7 +421,7 @@ const DashboardContent = () => {
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.38, ease: [0.4, 0, 0.2, 1] }}
-              className={`w-full flex flex-col ${isFullscreenView ? 'flex-1 min-h-0' : ''}`}
+              className={`w-full flex flex-col ${isFullscreenView || isContainedLearningPage ? 'flex-1 min-h-0' : ''} ${effectiveView === 'attendance' ? 'lg:min-h-0 lg:flex-1 lg:max-[1025px]:portrait:flex-none' : ''}`}
             >
               <Suspense
                 fallback={
@@ -347,9 +434,10 @@ const DashboardContent = () => {
               </Suspense>
             </Motion.div>
             {!isFullscreenView && (
-              <div className="h-16 sm:h-18 lg:hidden shrink-0" aria-hidden="true" />
+              <div className="h-16 sm:h-18 lg:hidden shrink-0" style={{ marginBottom: 'env(safe-area-inset-bottom, 0px)' }} aria-hidden="true" />
             )}
           </main>
+        </div>
         </div>
         {!isChatBoxOpen && (
           <MobileBottomNav activeView={effectiveView} onSaveJournal={handleSaveJournal} />

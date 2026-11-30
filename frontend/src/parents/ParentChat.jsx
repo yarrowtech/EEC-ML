@@ -87,7 +87,31 @@ const formatLastSeen = (ts) => {
   const isYesterday = d.toDateString() === yesterday.toDateString();
   if (sameDay) return `today at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   if (isYesterday) return `yesterday at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-  return d.toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysAgo = Math.floor((startOfToday - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+  if (daysAgo > 0 && daysAgo < 7) return `${d.toLocaleDateString([], { weekday: 'short' })} at ${time}`;
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return `${d.toLocaleDateString([], { day: '2-digit', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })} at ${time}`;
+};
+
+const getOtherReceipt = (list, myId, key) => {
+  const entry = (Array.isArray(list) ? list : []).find((e) => e?.userId && String(e.userId?._id || e.userId) !== String(myId || ''));
+  return entry ? (entry[key] || null) : null;
+};
+const formatReceiptTime = (ts) => (ts
+  ? new Date(ts).toLocaleString([], { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+  : null);
+
+// Double tick only once the recipient has actually been online since the message was sent.
+// recipientPresence === undefined means unknown (e.g. group chat) -> keep server-ack behaviour.
+const isDeliveredToRecipient = (msg, recipientPresence) => {
+  if (recipientPresence === undefined) return true;
+  if (!recipientPresence) return false;
+  if (recipientPresence.online) return true;
+  const sentAt = new Date(msg?.createdAt || 0).getTime();
+  const lastSeen = recipientPresence.lastSeen ? new Date(recipientPresence.lastSeen).getTime() : 0;
+  return Boolean(sentAt && lastSeen && lastSeen >= sentAt);
 };
 
 const dayKey = (ts) => {
@@ -426,7 +450,7 @@ const isSeenByOther = (msg, myId) =>
   Array.isArray(msg?.seenBy) &&
   msg.seenBy.some((entry) => String(entry?.userId) !== String(myId));
 
-const ChatMessage = ({ msg, isMine, myId, theme, onRetry }) => {
+const ChatMessage = ({ msg, isMine, myId, theme, onRetry, recipientPresence }) => {
   const t = theme || THEMES.green;
   const isSystem = String(msg?.senderType || '').toLowerCase() === 'system';
   if (isSystem) {
@@ -440,7 +464,7 @@ const ChatMessage = ({ msg, isMine, myId, theme, onRetry }) => {
   }
   const optimistic = Boolean(msg?._optimistic);
   const failed = Boolean(msg?._failed);
-  const delivered = isMine && !optimistic && !failed;
+  const delivered = isMine && !optimistic && !failed && (isSeenByOther(msg, myId) || Boolean(getOtherReceipt(msg?.deliveredTo, myId, 'deliveredAt')) || isDeliveredToRecipient(msg, recipientPresence));
   const seen = isMine && isSeenByOther(msg, myId);
   const LONG_MESSAGE_LIMIT = 260;
   const fullText = String(msg?.text || '');
@@ -456,8 +480,8 @@ const ChatMessage = ({ msg, isMine, myId, theme, onRetry }) => {
       className={`flex ${isMine ? 'justify-end' : 'justify-start'} mb-3`}
     >
       <div
-        className={`max-w-[78%] w-fit rounded-2xl border px-4 py-2.5 text-sm text-slate-900 shadow-sm backdrop-blur-lg
-          ${isMine ? 'rounded-br-md' : 'rounded-bl-md border-white/90 bg-white/65'}`}
+        className={`max-w-[78%] w-fit rounded-2xl border px-4 py-2.5 text-sm text-slate-900 shadow-sm
+          ${isMine ? 'rounded-br-md' : 'rounded-bl-md border-[#e9edf2] bg-white'}`}
         style={isMine ? { backgroundColor: `${t.color}20`, borderColor: `${t.color}35` } : {}}
       >
         {!isMine && (
@@ -499,7 +523,22 @@ const ChatMessage = ({ msg, isMine, myId, theme, onRetry }) => {
 };
 
 // ── ConversationItem ───────────────────────────────────────────────────────────
-const ConversationItem = ({ thread, isActive, onClick, isTyping, theme }) => {
+const isSameId = (a, b) => Boolean(a && b && String(a?._id || a) === String(b?._id || b));
+
+// List-preview ticks for my last message (direct chats only).
+const ListTicks = ({ thread, myId, presence }) => {
+  if (thread?.threadType === 'group' || !thread?.lastMessage || !isSameId(thread?.lastSenderId, myId)) return null;
+  const seen = Boolean(thread.lastMessageSeen);
+  const delivered = seen || Boolean(thread.lastMessageDelivered)
+    || (presence ? isDeliveredToRecipient({ createdAt: thread.lastMessageAt }, presence) : false);
+  return (
+    <span className={`mr-1 inline-flex align-[-2px] ${seen ? 'text-sky-500' : 'text-gray-400'}`} title={seen ? 'Seen' : delivered ? 'Delivered' : 'Sent'}>
+      {delivered ? <CheckCheck className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
+    </span>
+  );
+};
+
+const ConversationItem = ({ thread, isActive, onClick, isTyping, theme, myId, presence }) => {
   const t      = theme || THEMES.green;
   const other  = thread.otherParticipant;
   const name   = other?.name || 'Unknown';
@@ -511,9 +550,9 @@ const ConversationItem = ({ thread, isActive, onClick, isTyping, theme }) => {
       whileHover={{ y: -2 }}
       whileTap={{ scale: 0.98 }}
       onClick={onClick}
-      className={`w-full rounded-2xl border px-4 py-3.5 text-left flex items-center gap-3 transition-all backdrop-blur-sm
-        ${isActive ? 'bg-white/65 border-white/90 shadow-md' : 'bg-white/25 border-white/35 hover:bg-white/50 hover:border-white/70'}`}
-      style={isActive ? { boxShadow: `0 8px 24px ${t.color}12` } : {}}
+      className={`flex w-full items-center gap-3 border-b border-[#e9edf2] px-4 py-3 text-left transition-colors
+        ${isActive ? 'bg-slate-50' : 'bg-white hover:bg-slate-50'}`}
+      style={isActive ? { backgroundColor: t.lighter, boxShadow: `inset 4px 0 ${t.color}` } : {}}
     >
       <Avatar src={img} name={name} size="md" themeColor={t.color} />
       <div className="flex-1 min-w-0">
@@ -528,7 +567,7 @@ const ConversationItem = ({ thread, isActive, onClick, isTyping, theme }) => {
             className="text-xs truncate"
             style={isTyping ? { color: t.color, fontWeight: 500, fontStyle: 'italic' } : { color: '#6b7280' }}
           >
-            {isTyping ? 'typing...' : (thread.lastMessage || 'No messages yet')}
+            {!isTyping && <ListTicks thread={thread} myId={myId} presence={presence} />}{isTyping ? 'typing...' : (thread.lastMessage || 'No messages yet')}
           </span>
           {unread > 0 && (
             <span
@@ -551,7 +590,7 @@ const ContactItem = ({ contact, onClick, theme }) => {
   return (
     <button
       onClick={onClick}
-      className="mx-2 my-1 flex w-[calc(100%-1rem)] items-center gap-3 rounded-2xl border border-white/40 bg-white/25 px-4 py-3 text-left backdrop-blur-sm transition-all hover:bg-white/55 hover:shadow-sm"
+      className="flex w-full items-center gap-3 border-b border-[#e9edf2] px-4 py-3 text-left transition-colors hover:bg-slate-50"
     >
       <Avatar src={img} name={contact.name} size="md" themeColor={t.color} />
       <div className="flex-1 min-w-0">
@@ -593,9 +632,9 @@ const ParentChat = () => {
   const [loadingMessages, setLoadingMessages]   = useState(false);
   const [typingUsers, setTypingUsers]           = useState({});
   const [presenceByUser, setPresenceByUser]     = useState({});
-  const [isMobileView, setIsMobileView]         = useState(false);
-  const [wallpaperKey, setWallpaperKey]         = useState(() => localStorage.getItem('parent_chat_wallpaper') || 'doodle');
-  const [themeKey, setThemeKey]                 = useState(() => localStorage.getItem('parent_chat_theme')     || 'green');
+  const [isMobileView, setIsMobileView]         = useState(() => window.innerWidth < 1024);
+  const [wallpaperKey, setWallpaperKey]         = useState(() => localStorage.getItem('parent_chat_wallpaper') || 'plain');
+  const [themeKey, setThemeKey]                 = useState(() => localStorage.getItem('parent_chat_theme')     || 'blue');
   const [showChatSettings, setShowChatSettings] = useState(false);
   const [teacherModal, setTeacherModal]         = useState(null);
 
@@ -750,7 +789,7 @@ const ParentChat = () => {
         String(t._id) === threadId
           // Unread counting is owned by `thread-updated` (sent once per
           // recipient); counting here too doubled it while still in the room.
-          ? { ...t, lastMessage: msg.text, lastMessageAt: msg.createdAt, ...(isActiveThread ? { unreadCount: 0 } : {}) }
+          ? { ...t, lastMessage: msg.text, lastMessageAt: msg.createdAt, lastSenderId: msg.senderId, lastMessageSeen: false, lastMessageDelivered: false, ...(isActiveThread ? { unreadCount: 0 } : {}) }
           : t
       ));
       if (isActiveThread && isIncomingForMe) {
@@ -783,7 +822,7 @@ const ParentChat = () => {
       }
       setThreads(prev => prev.map(t =>
         String(t._id) === threadId
-          ? { ...t, lastMessage: resolvedLastMessage, lastMessageAt, unreadCount: activeThreadIdRef.current === threadId ? 0 : (t.unreadCount || 0) + 1 }
+          ? { ...t, lastMessage: resolvedLastMessage, lastMessageAt, ...(message ? { lastSenderId: message.senderId, lastMessageSeen: false, lastMessageDelivered: false } : {}), unreadCount: activeThreadIdRef.current === threadId ? 0 : (t.unreadCount || 0) + 1 }
           : t
       ));
     });
@@ -815,6 +854,25 @@ const ParentChat = () => {
         });
         return next;
       });
+    });
+
+    socket.on('thread-seen', ({ threadId }) => {
+      setThreads(prev => prev.map(t => (String(t._id) === String(threadId) && isSameId(t.lastSenderId, meRef.current?.id)
+        ? { ...t, lastMessageSeen: true, lastMessageDelivered: true }
+        : t)));
+    });
+
+    socket.on('message-delivered', ({ threadId, userId, deliveredAt }) => {
+      const myId = String(meRef.current?.id || '');
+      if (String(activeThreadIdRef.current) === String(threadId)) {
+        setMessages((prev) => prev.map((m) => {
+          if (String(m.senderId) !== myId) return m;
+          const list = Array.isArray(m.deliveredTo) ? m.deliveredTo : [];
+          if (list.some((d) => String(d?.userId) === String(userId))) return m;
+          return { ...m, deliveredTo: [...list, { userId, deliveredAt }] };
+        }));
+      }
+      setThreads((prev) => prev.map((t) => (String(t._id) === String(threadId) ? { ...t, lastMessageDelivered: true } : t)));
     });
 
     socket.on('message-seen', ({ threadId, userId }) => {
@@ -867,7 +925,7 @@ const ParentChat = () => {
   }, [activeThreadId, me?.id, apiFetch, decryptForUI]);
 
   useEffect(() => {
-    const check = () => setIsMobileView(window.innerWidth < 768);
+    const check = () => setIsMobileView(window.innerWidth < 1024);
     check();
     window.addEventListener('resize', check);
     return () => window.removeEventListener('resize', check);
@@ -1070,7 +1128,7 @@ const ParentChat = () => {
 
     setThreads(prev => prev.map(t =>
       String(t._id) === activeThreadId
-        ? { ...t, lastMessage: text, lastMessageAt: new Date().toISOString() }
+        ? { ...t, lastMessage: text, lastMessageAt: new Date().toISOString(), lastSenderId: me?.id, lastMessageSeen: false, lastMessageDelivered: false }
         : t
     ));
 
@@ -1116,14 +1174,9 @@ const ParentChat = () => {
     return contacts.filter(c => c.name?.toLowerCase().includes(q) || c.subtitle?.toLowerCase().includes(q));
   }, [contacts, contactQuery]);
 
-  const theme          = THEMES[themeKey]         || THEMES.green;
-  const wallpaperStyle = (WALLPAPERS[wallpaperKey] || WALLPAPERS.doodle).style;
-  const chatSurfaceStyle = wallpaperStyle.backgroundImage
-    ? {
-        ...wallpaperStyle,
-        backgroundImage: `linear-gradient(rgba(255,255,255,0.48), rgba(255,255,255,0.48)), ${wallpaperStyle.backgroundImage}`,
-      }
-    : { ...wallpaperStyle, backgroundColor: wallpaperStyle.backgroundColor || 'rgba(255,255,255,0.16)' };
+  const theme          = THEMES[themeKey]         || THEMES.blue;
+  const wallpaperStyle = (WALLPAPERS[wallpaperKey] || WALLPAPERS.plain).style;
+  const chatSurfaceStyle = wallpaperKey === 'plain' ? undefined : wallpaperStyle;
   const handleSetWallpaper = (key) => { setWallpaperKey(key); localStorage.setItem('parent_chat_wallpaper', key); };
   const handleSetTheme     = (key) => { setThemeKey(key);     localStorage.setItem('parent_chat_theme',    key); };
 
@@ -1142,11 +1195,7 @@ const ParentChat = () => {
     : (activeTeacher?.subtitle || activeTeacher?.subject || 'Teacher');
 
   return (
-    <div className="relative isolate flex h-full min-h-0 items-center justify-center overflow-hidden rounded-[2rem] bg-slate-100 p-2 sm:p-4 lg:p-6">
-      <div className="pointer-events-none absolute inset-0 -z-10" aria-hidden="true">
-        <div className="absolute -left-24 top-12 h-80 w-80 rounded-full bg-violet-300/25 blur-3xl" />
-        <div className="absolute -right-24 bottom-0 h-96 w-96 rounded-full bg-emerald-300/20 blur-3xl" />
-      </div>
+    <div className="flex h-full min-h-0 items-center justify-center overflow-hidden sm:p-4 lg:p-3">
       {teacherModal && (
         <TeacherModal teacher={teacherModal} onClose={() => setTeacherModal(null)} theme={theme} />
       )}
@@ -1155,7 +1204,7 @@ const ParentChat = () => {
         initial={{ opacity: 0, y: 20 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
-        className="flex h-full min-h-0 w-full max-w-7xl overflow-hidden rounded-[28px] border border-white/70 bg-white/55 shadow-2xl shadow-black/10 backdrop-blur-[20px] backdrop-saturate-[1.8]"
+        data-flat className="flex h-full min-h-0 w-full overflow-hidden border border-[#e9edf2] bg-white shadow-[0_12px_40px_rgba(15,23,42,0.08)] sm:rounded-[28px]"
       >
 
       {/* ── Sidebar ─────────────────────────────────────────────────────── */}
@@ -1163,32 +1212,32 @@ const ParentChat = () => {
         <motion.aside
           initial={{ opacity: 0, x: -16 }}
           animate={{ opacity: 1, x: 0 }}
-          className="relative flex h-full w-full shrink-0 flex-col border-r border-white/60 bg-white/40 backdrop-blur-xl md:w-[360px]"
+          className="relative flex h-full min-h-0 w-full shrink-0 flex-col border-r border-[#e9edf2] bg-white lg:w-[320px]"
         >
 
           {/* Header */}
-          <div className="border-b border-white/60 px-5 py-5 sm:px-6">
+          <div className="shrink-0 border-b border-[#e9edf2] px-5 py-4">
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/70 bg-white/45 shadow-sm backdrop-blur-sm" style={{ color: theme.color }}>
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl" style={{ backgroundColor: theme.lighter }}>
                   <MessageSquare className="h-5 w-5" style={{ color: theme.color }} />
                 </div>
                 <div>
-                  <h1 className="text-xl font-bold tracking-tight text-slate-900">Messages</h1>
-                  <p className="text-xs text-gray-500">Chat with your teachers</p>
+                  <h1 className="text-sm font-bold text-[#0f172a]">Messages</h1>
+                  <p className="text-xs text-gray-500">Chat with your child's teachers</p>
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
                   onClick={() => setShowChatSettings(true)}
-                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/40 bg-white/25 backdrop-blur-sm transition-all hover:bg-white/55"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors hover:bg-gray-100"
                   title="Chat settings"
                 >
                   <Palette className="h-4 w-4" style={{ color: theme.color }} />
                 </button>
                 <button
                   onClick={openContacts}
-                  className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/50 backdrop-blur-sm transition-all"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg transition-colors"
                   title="Start new conversation"
                   style={{ backgroundColor: theme.lighter, color: theme.color }}
                   onMouseEnter={e => { e.currentTarget.style.backgroundColor = theme.light; }}
@@ -1198,20 +1247,20 @@ const ParentChat = () => {
                 </button>
               </div>
             </div>
-            <div className="flex items-center gap-2 rounded-xl border border-white/70 bg-white/50 px-3.5 py-2.5 shadow-sm backdrop-blur-sm focus-within:bg-white/70">
+            <div className="flex items-center gap-2 rounded-full border border-transparent bg-[#f4f6fa] px-3 py-2 focus-within:border-blue-200">
               <Search className="h-3.5 w-3.5 text-gray-400 shrink-0" />
               <input
                 value={query}
                 onChange={e => setQuery(e.target.value)}
                 placeholder="Search conversations..."
-                className="flex-1 bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400"
+                className="min-w-0 flex-1 bg-transparent text-xs text-slate-900 outline-none placeholder:text-slate-400"
               />
             </div>
           </div>
 
           {/* Contacts overlay */}
           {showContacts && (
-            <div className="absolute inset-0 z-50 flex h-full w-full flex-col bg-white/80 shadow-xl backdrop-blur-2xl">
+            <div className="absolute inset-0 z-50 flex h-full w-full flex-col bg-white shadow-xl">
               <div className="px-4 py-3 border-b flex items-center justify-between">
                 <h2 className="font-semibold text-gray-800 text-sm">New Conversation</h2>
                 <button onClick={() => { setShowContacts(false); setContactQuery(''); }}
@@ -1231,7 +1280,7 @@ const ParentChat = () => {
                   />
                 </div>
               </div>
-              <div className="flex-1 overflow-y-auto">
+              <div className="chat-scroll min-h-0 flex-1 overflow-y-auto">
                 {filteredContacts.length === 0 ? (
                   <div className="p-6 text-center text-sm text-gray-500">
                     {contacts.length === 0 ? 'No teachers found' : 'No results'}
@@ -1247,18 +1296,19 @@ const ParentChat = () => {
 
           {/* Chat Settings Overlay */}
           {showChatSettings && (
-            <div className="absolute inset-0 z-50 flex flex-col bg-white/80 backdrop-blur-2xl">
-              <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between shrink-0">
+            <div className="absolute inset-0 z-50 flex flex-col" style={{ backgroundColor: theme.lighter }}>
+              <div className="px-4 py-3 border-b border-gray-100 bg-white flex items-center justify-between shrink-0">
                 <h2 className="font-semibold text-gray-800 text-sm">Chat Settings</h2>
                 <button
                   onClick={() => setShowChatSettings(false)}
+                  aria-label="Close chat settings"
                   className="h-7 w-7 rounded-full hover:bg-gray-100 flex items-center justify-center"
                 >
                   <X className="h-4 w-4 text-gray-500" />
                 </button>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-5">
+              <div className="chat-scroll min-h-0 flex-1 space-y-5 overflow-y-auto p-4">
                 {/* Wallpaper Picker */}
                 <div>
                   <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-3">Wallpaper</p>
@@ -1301,6 +1351,7 @@ const ParentChat = () => {
                       <button
                         key={key}
                         onClick={() => handleSetTheme(key)}
+                        aria-pressed={themeKey === key}
                         className="flex flex-col items-center gap-1.5 p-3 rounded-xl border-2 transition-all"
                         style={{
                           borderColor: themeKey === key ? th.color : '#e5e7eb',
@@ -1343,7 +1394,7 @@ const ParentChat = () => {
           )}
 
           {/* Thread list */}
-          <div className="flex-1 space-y-2 overflow-y-auto p-2.5">
+          <div className="chat-scroll min-h-0 flex-1 overflow-y-auto">
             {loadingThreads ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="h-5 w-5 animate-spin" style={{ color: theme.color }} />
@@ -1374,6 +1425,8 @@ const ParentChat = () => {
                   thread={t}
                   isActive={String(t._id) === activeThreadId}
                   isTyping={Boolean(typingUsers[String(t._id)])}
+                  myId={me?.id}
+                  presence={t.otherParticipant?.userId ? presenceByUser[String(t.otherParticipant.userId)] : undefined}
                   onClick={() => selectThread(String(t._id))}
                   theme={theme}
                 />
@@ -1389,27 +1442,16 @@ const ParentChat = () => {
             )}
           </div>
 
-          {/* Footer — parent info */}
-          <div className="border-t border-white/60 bg-white/20 px-4 py-3 backdrop-blur-sm">
-            <div className="flex items-center gap-2.5">
-              <Avatar src={pickImg(me)} name={me?.name || 'P'} size="xs" themeColor={theme.color} />
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-semibold text-gray-700 truncate">{me?.name || 'Parent'}</p>
-                <p className="text-xs text-gray-400">Parent</p>
-              </div>
-              <span className="text-xs px-2 py-0.5 rounded-full bg-green-100 text-green-700 font-medium">Online</span>
-            </div>
-          </div>
         </motion.aside>
       )}
 
       {/* ── Main Chat Area ───────────────────────────────────────────────── */}
       {showMain && (
-        <main className="flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-white/10 backdrop-blur-sm">
+        <section aria-label="Conversation" className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-white">
           {activeThreadId ? (
             <>
               {/* Chat header */}
-              <div className="flex shrink-0 items-center justify-between border-b border-white/50 bg-white/20 px-5 py-4 backdrop-blur-lg sm:px-7">
+              <div className="flex shrink-0 items-center justify-between border-b border-[#e9edf2] bg-white px-2 py-1 sm:px-4 sm:py-2">
                 <div className="flex items-center gap-3">
                   {isMobileView && (
                     <button
@@ -1420,7 +1462,8 @@ const ParentChat = () => {
                         setActiveThreadId(null);
                         activeThreadIdRef.current = null;
                       }}
-                      className="h-8 w-8 rounded-lg hover:bg-gray-100 flex items-center justify-center"
+                      aria-label="Back to conversations"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg hover:bg-gray-100"
                     >
                       <ChevronLeft className="h-5 w-5 text-gray-500" />
                     </button>
@@ -1451,9 +1494,9 @@ const ParentChat = () => {
               </div>
 
               {/* Messages */}
-              <div className="flex-1 overflow-y-auto px-5 py-4 backdrop-blur-sm sm:px-7" style={chatSurfaceStyle}>
+              <div className="chat-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-[#fafcff] px-5 py-5" style={chatSurfaceStyle}>
                 <div className="flex justify-center mb-3">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/50 bg-white/45 px-3 py-1 text-[11px] font-medium text-slate-500 backdrop-blur-sm">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-500">
                     <Lock className="h-3 w-3" />
                     Messages are end-to-end encrypted
                   </span>
@@ -1480,7 +1523,7 @@ const ParentChat = () => {
                         <React.Fragment key={msg._id}>
                           {showDateSep && (
                             <div className="flex justify-center my-3">
-                              <span className="rounded-full border border-white/40 bg-white/40 px-3 py-1 text-[11px] font-medium text-slate-500 backdrop-blur-sm">
+                              <span className="rounded-full border border-slate-200 bg-white px-3 py-1 text-[11px] font-medium text-slate-500">
                                 {formatDaySeparator(currentTs)}
                               </span>
                             </div>
@@ -1491,13 +1534,14 @@ const ParentChat = () => {
                             myId={me?.id}
                             theme={theme}
                             onRetry={retryMessage}
+                            recipientPresence={activePresence || null}
                           />
                         </React.Fragment>
                       );
                     })}
                     {isTypingInActive && (
                       <div className="flex justify-start mb-3">
-                        <div className="rounded-2xl rounded-bl-md border border-white/80 bg-white/60 px-4 py-2.5 shadow-sm backdrop-blur-lg">
+                        <div className="rounded-2xl rounded-bl-md border border-[#e9edf2] bg-white px-4 py-2.5 shadow-sm">
                           <div className="flex gap-1 items-center h-4">
                             <span className="h-2 w-2 rounded-full bg-gray-400 animate-bounce" style={{ animationDelay: '0ms' }} />
                             <span className="h-2 w-2 rounded-full bg-gray-400 animate-bounce" style={{ animationDelay: '150ms' }} />
@@ -1512,9 +1556,9 @@ const ParentChat = () => {
               </div>
 
               {/* Input */}
-              <div className="shrink-0 border-t border-white/40 bg-white/10 px-4 py-3 backdrop-blur-lg sm:px-5 sm:py-4">
-                <div className="flex items-end gap-2.5 rounded-2xl border border-white/60 bg-white/35 p-1.5 pl-4 shadow-sm backdrop-blur-lg focus-within:bg-white/55">
-                  <div className="flex-1 py-1">
+              <div className="shrink-0 border-t border-[#e9edf2] bg-white px-4 pt-2 pb-3 lg:py-2">
+                <div className="flex items-center gap-3">
+                  <div className="flex min-h-10 min-w-0 flex-1 items-center rounded-full border border-[#e2e8f0] bg-[#f8fafc] px-4 py-1 focus-within:border-blue-400 focus-within:ring-4 focus-within:ring-blue-500/10">
                     <textarea
                       rows={1}
                       value={draft}
@@ -1523,14 +1567,15 @@ const ParentChat = () => {
                         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
                       }}
                       placeholder="Type a message..."
-                      className="min-h-[20px] max-h-28 w-full resize-none bg-transparent text-sm text-slate-900 focus:outline-none placeholder:text-slate-400"
+                      className="block max-h-28 w-full resize-none bg-transparent py-1 text-sm leading-5 text-slate-900 focus:outline-none placeholder:text-slate-400"
                     />
                   </div>
                   <button
                     onClick={sendMessage}
                     disabled={!draft.trim()}
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white shadow-lg transition-all hover:-translate-y-0.5 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:translate-y-0"
-                    style={{ backgroundColor: theme.color }}
+                    aria-label="Send message"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white shadow-sm transition-transform enabled:hover:scale-105 disabled:cursor-not-allowed disabled:opacity-40"
+                    style={{ background: `linear-gradient(135deg, ${theme.color}, ${theme.hover})` }}
                   >
                     <Send className="h-4 w-4" />
                   </button>
@@ -1539,7 +1584,7 @@ const ParentChat = () => {
             </>
           ) : (
             /* Empty state */
-            <div className="flex flex-1 flex-col items-center justify-center bg-white/10 p-8 backdrop-blur-sm">
+            <div className="flex flex-1 flex-col items-center justify-center bg-[#fafcff] p-8">
               <div className="text-center max-w-xs">
                 <div className="h-16 w-16 rounded-2xl flex items-center justify-center mx-auto mb-4" style={{ backgroundColor: theme.light }}>
                   <MessageSquare className="h-8 w-8" style={{ color: theme.color }} />
@@ -1559,7 +1604,7 @@ const ParentChat = () => {
               </div>
             </div>
           )}
-        </main>
+        </section>
       )}
       </motion.div>
     </div>

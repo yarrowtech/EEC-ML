@@ -1,74 +1,57 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Trophy, Clock, FileText, Award } from 'lucide-react';
 import { useStudentDashboard } from './StudentDashboardContext';
 import { fetchCachedJson } from '../utils/studentApiCache';
 
-/* Thin linear progress bar */
-const Bar = ({ pct, colorClass = 'bg-slate-300' }) => (
-  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-black/5">
-    <div
-      className={`h-full rounded-full ${colorClass} transition-all duration-700`}
-      style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
-    />
-  </div>
-);
-
+// White cards; the colour lives only in the round icon badge.
 const CARD_THEMES = [
-  {
-    bg: 'from-sky-100 to-blue-100', shadow: 'shadow-blue-100/60', iconBg: 'bg-white/70',
-    iconColor: 'text-blue-600', valueColor: 'text-blue-950', labelColor: 'text-blue-800/70', badge: 'bg-white/70 text-blue-700', bar: 'bg-blue-300',
-  },
-  {
-    bg: 'from-amber-100 to-yellow-100', shadow: 'shadow-amber-100/60', iconBg: 'bg-white/70',
-    iconColor: 'text-amber-700', valueColor: 'text-amber-950', labelColor: 'text-amber-800/70', badge: 'bg-white/70 text-amber-700', bar: 'bg-amber-300',
-  },
-  {
-    bg: 'from-emerald-100 to-teal-100', shadow: 'shadow-emerald-100/60', iconBg: 'bg-white/70',
-    iconColor: 'text-emerald-700', valueColor: 'text-emerald-950', labelColor: 'text-emerald-800/70', badge: 'bg-white/70 text-emerald-700', bar: 'bg-emerald-300',
-  },
-  {
-    bg: 'from-violet-100 to-purple-100', shadow: 'shadow-violet-100/60', iconBg: 'bg-white/70',
-    iconColor: 'text-violet-700', valueColor: 'text-violet-950', labelColor: 'text-violet-800/70', badge: 'bg-white/70 text-violet-700', bar: 'bg-violet-300',
-  },
+  { iconBg: 'bg-linear-to-br from-sky-500 to-blue-600 shadow-blue-500/30', badge: 'bg-blue-500 text-white', circle: 'bg-blue-100/70', topBar: 'bg-linear-to-r from-sky-500 to-blue-600' },
+  { iconBg: 'bg-linear-to-br from-amber-400 to-orange-500 shadow-orange-500/30', badge: 'bg-orange-500 text-white', circle: 'bg-orange-100/70', topBar: 'bg-linear-to-r from-amber-400 to-orange-500' },
+  { iconBg: 'bg-linear-to-br from-emerald-500 to-teal-600 shadow-emerald-500/30', badge: 'bg-emerald-500 text-white', circle: 'bg-emerald-100/70', topBar: 'bg-linear-to-r from-emerald-500 to-teal-600' },
+  { iconBg: 'bg-linear-to-br from-violet-500 to-fuchsia-600 shadow-violet-500/30', badge: 'bg-violet-500 text-white', circle: 'bg-violet-100/70', topBar: 'bg-linear-to-r from-violet-500 to-fuchsia-600' },
 ];
 
 const StatCard = ({ stat, theme, loading }) => {
   const Icon = stat.icon;
   return (
-    <div
-      className={`relative overflow-hidden rounded-2xl bg-linear-to-br ${theme.bg} p-4 sm:p-5 shadow-lg ${theme.shadow} transition-transform hover:-translate-y-0.5`}
+    <Link
+      to={stat.to}
+      aria-label={`Open ${stat.title}`}
+      className={`relative block h-full overflow-hidden rounded-xl border border-gray-100 bg-white p-2.5 shadow-sm lg:rounded-2xl lg:p-3.5 transition-transform hover:shadow-md hover:-translate-y-0.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500`}
     >
-      {/* Decorative circle */}
-      <div className="pointer-events-none absolute -right-4 -top-4 h-20 w-20 rounded-full bg-white/40" />
+      {/* Light decorative circle bleeding in from the top-right corner */}
+      {/* top border in the card's icon colour */}
+      <div className={`pointer-events-none absolute inset-x-0 top-0 z-[5] h-1 ${theme.topBar}`} aria-hidden="true" />
+      <div className={`pointer-events-none absolute -right-6 -top-6 h-16 w-16 rounded-full lg:-right-7 lg:-top-7 lg:h-20 lg:w-20 ${theme.circle}`} aria-hidden="true" />
 
       <div className="relative z-10">
         {/* Icon + badge */}
-        <div className="flex items-start justify-between mb-3">
-          <div className={`flex h-10 w-10 items-center justify-center rounded-xl ${theme.iconBg} backdrop-blur-sm`}>
-            <Icon size={20} className={theme.iconColor} />
+        <div className="mb-1.5 flex items-start justify-between gap-1 lg:mb-2">
+          <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full shadow-md lg:h-8 lg:w-8 ${theme.iconBg}`}>
+            <Icon className="size-3.5 text-white lg:size-4" />
           </div>
-          <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${theme.badge} max-w-22.5 truncate`}>
+          <span className={`max-w-22.5 truncate rounded-full px-1.5 py-0.5 text-[9px] font-bold lg:px-2 lg:text-[10px] ${stat.badgeClass || theme.badge}`}>
             {loading ? '…' : stat.change}
           </span>
         </div>
 
         {/* Value */}
-        <p className={`text-2xl font-bold leading-none ${theme.valueColor}`}>
-          {loading ? <span className="inline-block h-7 w-14 rounded-lg bg-white/50 animate-pulse" /> : stat.value}
+        <p className={`text-lg font-bold leading-none text-[#0f172a] lg:text-xl`}>
+          {loading ? <span className="inline-block h-5 w-10 animate-pulse rounded-lg bg-gray-100 lg:h-6 lg:w-12" /> : stat.value}
         </p>
-        <p className={`mt-1 text-xs font-semibold ${theme.labelColor}`}>{stat.title}</p>
-
-        {/* Progress bar for attendance / progress */}
-        {!loading && stat.progress !== undefined && <Bar pct={stat.progress} colorClass={theme.bar} />}
+        <p className={`mt-0.5 truncate text-[11px] font-semibold text-[#64748b] lg:mt-1 lg:text-xs`}>{stat.title}</p>
+        {stat.subtitle && <p className="mt-0.5 line-clamp-1 text-[9.5px] font-medium text-[#94a3b8] lg:line-clamp-none lg:text-[10px]">{stat.subtitle}</p>}
       </div>
-    </div>
+    </Link>
   );
 };
 
-const QuickStats = () => {
+/** `square` lays the four cards out 2×2 and stretches them to the parent's height. */
+const QuickStats = ({ square = false }) => {
   const { stats: dashboardStats, loading } = useStudentDashboard();
   const [assignmentSummary, setAssignmentSummary] = useState({ total: 0, pending: 0, evaluated: 0, loading: false });
-  const [examSummary, setExamSummary] = useState({ percentage: null, examName: '', loading: false });
+  const [examSummary, setExamSummary] = useState({ percentage: null, examName: '', obtained: null, total: null, grade: '', loading: false });
 
   // Fire immediately on mount (in parallel with the dashboard's own fetch) instead of
   // waiting on `loading` — that previously made these two cards wait for the dashboard
@@ -113,9 +96,14 @@ const QuickStats = () => {
         });
         const totals = data?.reportCard?.totals || {};
         const percentage = Number(totals.percentage);
+        const obtained = Number(totals.obtainedMarks);
+        const total = Number(totals.totalMarks);
         setExamSummary({
           percentage: Number.isFinite(percentage) ? percentage : null,
           examName: data?.selectedExamGroupTitle || data?.reportCard?.term || '',
+          obtained: Number.isFinite(obtained) ? obtained : null,
+          total: Number.isFinite(total) && total > 0 ? total : null,
+          grade: totals.grade || '',
           loading: false,
         });
       } catch {
@@ -126,47 +114,81 @@ const QuickStats = () => {
   }, []);
 
   const stats = useMemo(() => {
-    const attPct = dashboardStats?.attendancePercentage ?? 0;
+    const attPct = Number(dashboardStats?.attendancePercentage ?? 0);
     const presentDays = dashboardStats?.presentDays ?? 0;
     const totalClasses = dashboardStats?.totalClasses ?? 0;
+    const absentDays = Math.max(0, totalClasses - presentDays);
     const examPct = examSummary.percentage;
+
+    // Attendance health against the usual 75% minimum.
+    const attStatus = totalClasses === 0
+      ? { label: 'No records yet', badge: 'bg-slate-400 text-white', bar: 'bg-slate-300' }
+      : attPct >= 90
+        ? { label: 'Excellent', badge: 'bg-emerald-500 text-white', bar: 'bg-emerald-500' }
+        : attPct >= 75
+          ? { label: 'On track', badge: 'bg-blue-500 text-white', bar: 'bg-blue-500' }
+          : { label: 'Below 75%', badge: 'bg-rose-500 text-white', bar: 'bg-rose-500' };
+    // Consecutive present days needed to climb back to 75%: (p + n) / (t + n) >= 0.75.
+    const daysToMinimum = attPct < 75 && totalClasses > 0 ? Math.max(0, Math.ceil(3 * totalClasses - 4 * presentDays)) : 0;
+    const attSubtitle = totalClasses === 0
+      ? ''
+      : daysToMinimum > 0 && daysToMinimum <= 30
+        ? `Attend ${daysToMinimum} more day${daysToMinimum === 1 ? '' : 's'} to reach 75%`
+        : `${presentDays} present · ${absentDays} absent of ${totalClasses} days`;
+
+    // Assignment states: graded → Evaluated; handed in but not graded → Submitted; else Pending.
+    const submittedOnly = Math.max(0, assignmentSummary.total - assignmentSummary.pending - assignmentSummary.evaluated);
 
     return [
       {
         title: 'Attendance',
+        to: '/student/attendance',
         value: loading ? '…' : `${attPct}%`,
-        change: loading ? 'Loading…' : `${presentDays}/${totalClasses} days`,
+        change: loading ? 'Loading…' : attStatus.label,
+        badgeClass: totalClasses > 0 && attPct < 75 ? 'bg-red-500 text-white' : '',
+        subtitle: attSubtitle,
+        subtitleClass: attPct < 75 && totalClasses > 0 ? 'text-rose-600' : 'text-[#64748b]',
+        bar: totalClasses > 0 ? { value: attPct, color: attStatus.bar, title: `${attPct}% (minimum 75%)` } : null,
         icon: Clock,
-        progress: attPct,
       },
       {
         title: 'Assignments',
+        to: '/student/assignments',
         value: assignmentSummary.loading ? '…' : String(assignmentSummary.total),
         change: assignmentSummary.loading
           ? 'Loading…'
-          : assignmentSummary.total > 0 ? `${assignmentSummary.evaluated} Evaluated` : 'No assignments',
+          : assignmentSummary.pending > 0 ? `${assignmentSummary.pending} due` : assignmentSummary.total > 0 ? 'All done' : 'No assignments',
+        subtitle: !assignmentSummary.loading && assignmentSummary.total > 0
+          ? `${submittedOnly} Submitted · ${assignmentSummary.pending} Pending · ${assignmentSummary.evaluated} Evaluated`
+          : '',
         icon: FileText,
       },
       {
         title: 'Achievements',
+        to: '/student/achievements',
         value: loading ? '…' : String(dashboardStats?.achievements ?? 0),
-        change: 'Keep learning!',
+        change: 'Keep going!',
         icon: Trophy,
       },
       {
         title: 'Latest Exam Score',
+        to: '/student/results',
         value: examSummary.loading ? '…' : examPct === null ? '—' : `${examPct}%`,
         change: examSummary.loading
           ? 'Loading…'
           : examPct === null ? 'No exams yet' : (examSummary.examName || 'Latest exam'),
+        // Marks scored out of the exam's total, e.g. "412 / 500 marks · Grade A".
+        subtitle: !examSummary.loading && examPct !== null && examSummary.total
+          ? `${Math.round(examSummary.obtained * 100) / 100} / ${examSummary.total} marks${examSummary.grade ? ` · Grade ${examSummary.grade}` : ''}`
+          : '',
+        subtitleClass: 'font-semibold text-[#334155]',
         icon: Award,
-        progress: examPct === null ? undefined : examPct,
       },
     ];
   }, [dashboardStats, loading, assignmentSummary, examSummary]);
 
   return (
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+    <div className={square ? 'grid grid-cols-2 gap-2 md:grid-cols-4 lg:h-full lg:grid-cols-2 lg:grid-rows-2 lg:gap-3' : 'grid grid-cols-2 gap-2 md:grid-cols-4 lg:gap-4'}>
       {stats.map((stat, i) => (
         <StatCard key={i} stat={stat} theme={CARD_THEMES[i]} loading={loading} />
       ))}

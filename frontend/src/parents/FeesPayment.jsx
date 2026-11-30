@@ -263,9 +263,9 @@ const getStoredToken = () => {
 };
 
 const STATUS_PILL = {
-  paid: 'bg-green-50 text-green-600 font-bold',
-  due: 'bg-amber-50 text-amber-600',
-  overdue: 'bg-red-50 text-red-600',
+  paid: 'bg-green-700 text-white font-bold',
+  due: 'bg-amber-700 text-white',
+  overdue: 'bg-red-700 text-white',
 };
 const STATUS_LABEL = { paid: 'Paid', due: 'Due', overdue: 'Overdue' };
 
@@ -823,14 +823,14 @@ const FeesPayment = () => {
         {successMessage && <p className="flex items-start gap-2 rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-xs text-emerald-700" role="status"><CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" /> {successMessage}</p>}
 
         {/* Stat cards */}
-        <section className="grid gap-3 md:grid-cols-3" aria-label="Fee summary">
-          <div className="flex items-center gap-3 rounded-xl border border-red-100 bg-red-50 p-3.5">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-red-200/65 text-red-500"><Wallet className="h-6 w-6" /></span>
+        <section className="grid gap-2 md:grid-cols-3 xl:gap-3" aria-label="Fee summary">
+          <div className="flex items-center gap-2 rounded-xl xl:gap-3 border border-red-100 bg-red-50 p-2 xl:p-3.5">
+            <span className="flex h-8 w-8 shrink-0 xl:h-12 xl:w-12 items-center justify-center rounded-xl bg-red-200/65 text-red-500"><Wallet className="h-4 w-4 xl:h-6 xl:w-6" /></span>
             <div className="min-w-0 flex-1">
               <div className="flex items-start justify-between gap-2">
                 <p className="text-xs font-medium text-red-600">Total Pending</p>
                 <span
-                  className={`rounded-full px-2.5 py-1 text-xs font-semibold ${pendingInvoices.length
+                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs xl:px-2.5 xl:py-1 font-semibold ${pendingInvoices.length
                     ? 'bg-red-100 text-red-600'
                     : 'bg-green-100 text-green-600'
                     }`}
@@ -838,18 +838,18 @@ const FeesPayment = () => {
                   {pendingInvoices.length ? `${pendingInvoices.length} due` : 'All clear'}
                 </span>
               </div>
-              <p className="text-xl font-extrabold tracking-tight text-red-600">{formatCurrency(totals.balance)}</p>
+              <p className="text-base xl:text-xl font-extrabold tracking-tight text-red-600">{formatCurrency(totals.balance)}</p>
               <p className="text-xs text-slate-500">
                 {fineDueTotal > 0 ? `${formatCurrency(feesDue)} fees + ${formatCurrency(fineDueTotal)} fine` : 'No late fine'}
               </p>
             </div>
           </div>
 
-          <button type="button" onClick={() => setStatusFilter('due')} className="flex items-center gap-3 rounded-xl border border-amber-200 bg-amber-100/50 p-3.5 text-left transition hover:shadow-sm">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-amber-200/65 text-amber-500"><CalendarCheck className="h-6 w-6" /></span>
+          <button type="button" onClick={() => setStatusFilter('due')} className="flex items-center gap-2 rounded-xl xl:gap-3 border border-amber-200 bg-amber-100/50 p-2 xl:p-3.5 text-left transition hover:shadow-sm">
+            <span className="flex h-8 w-8 shrink-0 xl:h-12 xl:w-12 items-center justify-center rounded-xl bg-amber-200/65 text-amber-500"><CalendarCheck className="h-4 w-4 xl:h-6 xl:w-6" /></span>
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-medium text-slate-600">Upcoming Due</span>
-              <span className="block text-xl font-bold tracking-tight text-slate-900">{nearestDueDate ? formatDate(nearestDueDate) : 'No upcoming dues'}</span>
+              <span className="block text-base xl:text-xl font-bold tracking-tight text-slate-900">{nearestDueDate ? formatDate(nearestDueDate) : 'No upcoming dues'}</span>
               <span
                 className={`block text-xs ${pendingInvoices.length ? 'text-slate-500' : 'text-green-600'
                   }`}
@@ -859,23 +859,23 @@ const FeesPayment = () => {
                   : 'All settled'}
               </span>
             </span>
-            <ChevronRight className="h-5 w-5 shrink-0 text-slate-600" />
+            <ChevronRight className="h-4 w-4 shrink-0 text-slate-600 xl:h-5 xl:w-5" />
           </button>
 
-          <button type="button" onClick={() => setStatusFilter('paid')} className="flex items-center gap-3 rounded-xl border border-green-200 bg-green-100/50 p-3.5 text-left transition hover:shadow-sm">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-green-200/65"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-green-500 text-white"><Check className="h-4 w-4" strokeWidth={3} /></span></span>
+          <button type="button" onClick={() => setStatusFilter('paid')} className="flex items-center gap-2 rounded-xl xl:gap-3 border border-green-200 bg-green-100/50 p-2 xl:p-3.5 text-left transition hover:shadow-sm">
+            <span className="flex h-8 w-8 shrink-0 xl:h-12 xl:w-12 items-center justify-center rounded-xl bg-green-200/65"><span className="flex h-5 w-5 xl:h-7 xl:w-7 items-center justify-center rounded-full bg-green-500 text-white"><Check className="h-3 w-3 xl:h-4 xl:w-4" strokeWidth={3} /></span></span>
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-medium text-slate-600">Total Paid</span>
-              <span className="block text-xl font-bold tracking-tight text-slate-900">{formatCurrency(totals.paid)}</span>
+              <span className="block text-base xl:text-xl font-bold tracking-tight text-slate-900">{formatCurrency(totals.paid)}</span>
               <span className="block text-xs text-slate-500">This session</span>
             </span>
-            <ChevronRight className="h-5 w-5 shrink-0 text-slate-600" />
+            <ChevronRight className="h-4 w-4 shrink-0 text-slate-600 xl:h-5 xl:w-5" />
           </button>
         </section>
 
         {/* Installment plan */}
         {planRows.length > 0 && (
-          <section className={`${cardClass} p-4`} aria-label="Installment breakdown">
+          <section className={`${cardClass} hidden min-w-0 p-4 md:block`} aria-label="Installment breakdown">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-100 text-violet-600"><Coins className="h-5 w-5" /></span>
@@ -896,7 +896,7 @@ const FeesPayment = () => {
               )}
             </div>
 
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:gap-0">
+            <div className="flex items-center overflow-x-auto pb-2 xl:pb-0">
               {planRows.map((row, index) => {
                 const { installment } = row;
                 const isOpen = row === activePlanRow;
@@ -908,8 +908,8 @@ const FeesPayment = () => {
                     : 'border-slate-200 bg-slate-50/60';
                 return (
                   <React.Fragment key={row.key}>
-                    {index > 0 && <span className="hidden h-px w-6 shrink-0 bg-slate-300 lg:block" />}
-                    <div className={`min-w-0 flex-1 rounded-xl border p-3 ${tone}`}>
+                    {index > 0 && <span className="h-px w-3 shrink-0 bg-slate-300 xl:w-6" />}
+                    <div className={`min-w-56 flex-1 rounded-xl border p-3 ${tone}`}>
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold text-slate-800">{installment.label}</p>
@@ -1032,7 +1032,7 @@ const FeesPayment = () => {
                               onClick={() => handleDownloadReceipt(row.payment, row.invoice)}
                               disabled={downloadingReceiptId === row.payment._id}
                               title={row.payment.receiptNumber ? `Receipt ${row.payment.receiptNumber}` : 'Download receipt'}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-violet-100 bg-violet-50/60 px-3 py-1.5 text-xs font-medium text-violet-600 transition hover:bg-violet-100 disabled:opacity-60"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-violet-700 bg-violet-700 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-violet-800 disabled:opacity-60"
                             >
                               {downloadingReceiptId === row.payment._id ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} Download
                             </button>

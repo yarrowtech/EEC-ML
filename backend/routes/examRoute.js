@@ -14,6 +14,8 @@ const School = require('../models/School');
 const Principal = require('../models/Principal');
 const Notification = require('../models/Notification');
 const ClassModel = require('../models/Class');
+const AcademicYear = require('../models/AcademicYear');
+const PromotionHistory = require('../models/PromotionHistory');
 const Section = require('../models/Section');
 const Subject = require('../models/Subject');
 const TeacherAllocation = require('../models/TeacherAllocation');
@@ -27,6 +29,7 @@ const NotificationService = require('../utils/notificationService');
 const { sendPushForNotification } = require('../utils/webPushService');
 const examCommunication = require('../services/examCommunication');
 const { scheduleExamNoticeRefresh } = require('../services/examNoticeService');
+const { signAdmitQr } = require('../utils/admitCardQr');
 
 // A subject exam inside a group changed → rebuild that exam's notices.
 const refreshNoticesForGroupId = async ({ schoolId, campusId, groupId }) => {
@@ -37,6 +40,42 @@ const refreshNoticesForGroupId = async ({ schoolId, campusId, groupId }) => {
     schoolId, campusId, title: g.title, sampleDate: g.startDate,
     routine: g.status === 'Published' || Boolean(g.publishedAt),
   });
+};
+
+// Exam duty must reach invigilators as soon as exams are created/edited — not
+// only when the routine is published. The wizard creates many subject exams
+// in parallel, so per-group calls are debounced into one sync.
+const dutySyncTimers = new Map();
+const scheduleTeacherDutySync = ({ schoolId, campusId, groupId, exam, createdBy = null, createdByName = '' }) => {
+  const key = groupId ? `g:${groupId}` : `e:${exam?._id}`;
+  if (dutySyncTimers.has(key)) clearTimeout(dutySyncTimers.get(key));
+  dutySyncTimers.set(key, setTimeout(async () => {
+    dutySyncTimers.delete(key);
+    try {
+      const populateRoom = {
+        path: 'roomId',
+        select: 'roomNumber floorId',
+        populate: { path: 'floorId', select: 'name floorCode buildingId', populate: { path: 'buildingId', select: 'name code' } },
+      };
+      let exams = [];
+      let groupTitle = exam?.title || 'Exam';
+      if (groupId && mongoose.isValidObjectId(groupId)) {
+        const g = await ExamGroup.findById(groupId).select('title').lean();
+        if (g?.title) groupTitle = g.title;
+        exams = await Exam.find({ groupId, schoolId, ...(campusId ? { campusId } : {}) })
+          .populate('subjectId', 'name').populate(populateRoom).sort({ date: 1, time: 1 }).lean();
+      } else if (exam?._id) {
+        exams = await Exam.find({ _id: exam._id }).populate('subjectId', 'name').populate(populateRoom).lean();
+      }
+      if (!exams.length) return;
+      await createConsolidatedTeacherExamNotifications({
+        schoolId, campusId: campusId || null, exams, groupTitle,
+        groupId: groupId || null, createdBy, createdByName, createdByType: 'admin',
+      });
+    } catch (err) {
+      console.error('Exam duty notification sync failed:', err?.message || err);
+    }
+  }, 1500));
 };
 
 // One consolidated formal notice per exam (not per class/section): rebuild the
@@ -90,7 +129,11 @@ const resolveCampusId = (req) => req.campusId || null;
 const EXAM_GROUPS_CACHE_TTL_MS = 10 * 1000;
 const examGroupsCache = new Map(); // key -> { data, expires }
 const examGroupsCacheKey = (schoolId, campusId) => `${schoolId}:${campusId || 'x'}`;
-const clearExamGroupsCache = () => examGroupsCache.clear();
+// Bumped on every clear: a GET that started before a write must not store
+// its (now stale) result after the write cleared the cache — that race is
+// what made a just-created / just-published exam only show after ~10s.
+let examGroupsCacheGen = 0;
+const clearExamGroupsCache = () => { examGroupsCacheGen += 1; examGroupsCache.clear(); };
 
 const resolveAcademicContext = async ({ schoolId, campusId, classId, sectionId, subjectId }) => {
   if (!classId || !mongoose.isValidObjectId(classId)) {
@@ -141,34 +184,24 @@ const getTeacherScopeKeys = async ({ schoolId, campusId, teacherId }) => {
   const keys = new Set();
   if (!schoolId || !teacherId) return keys;
 
-  const allocations = await TeacherAllocation.find({
-    schoolId,
-    teacherId,
-    ...(campusId
-      ? { $or: [{ campusId }, { campusId: null }, { campusId: { $exists: false } }] }
-      : {}),
-  })
-    .select('classId sectionId subjectId')
-    .lean();
+  const campusFilter = campusId
+    ? { $or: [{ campusId }, { campusId: null }, { campusId: { $exists: false } }] }
+    : {};
 
-  if (allocations.length) {
-    allocations.forEach((item) => {
-      if (!item?.classId || !item?.sectionId) return;
-      const classId = toIdString(item.classId);
-      const sectionId = toIdString(item.sectionId);
-      const subjectId = item.subjectId ? toIdString(item.subjectId) : '*';
-      keys.add(buildScopeKey(classId, sectionId, subjectId));
-    });
-    return keys;
-  }
+  // The dashboard includes timetable subjects even when explicit allocations exist.
+  const [allocations, timetables] = await Promise.all([
+    TeacherAllocation.find({ schoolId, teacherId, ...campusFilter })
+      .select('classId sectionId subjectId')
+      .lean(),
+    Timetable.find({ schoolId, 'entries.teacherId': teacherId, ...campusFilter })
+      .select('classId sectionId entries.teacherId entries.subjectId')
+      .lean(),
+  ]);
 
-  const timetables = await Timetable.find({
-    schoolId,
-    ...(campusId ? { campusId } : {}),
-    'entries.teacherId': teacherId,
-  })
-    .select('classId sectionId entries.teacherId entries.subjectId')
-    .lean();
+  allocations.forEach((item) => {
+    if (!item?.classId || !item?.sectionId) return;
+    keys.add(buildScopeKey(item.classId, item.sectionId, item.subjectId));
+  });
 
   timetables.forEach((tt) => {
     const classId = toIdString(tt.classId);
@@ -230,37 +263,57 @@ const getTeacherDisplayName = async (teacherId) => {
   return teacher?.name || teacher?.employeeCode || 'Teacher';
 };
 
-const notifyAdminTeacherResultUpload = async ({
-  schoolId,
-  campusId,
-  teacherId,
-  teacherName,
-  exam,
-  uploadedCount = 1,
-  multipleExams = false,
-}) => {
-  if (!schoolId || !teacherId) return;
+// Teachers often save marks one student at a time (one request per row), so a
+// class of 28 used to produce 28 admin notifications. Uploads for the same
+// teacher + exam are now (1) batched in memory for a few seconds and (2) merged
+// into the admin's recent notification for that exam instead of creating new ones.
+const RESULT_UPLOAD_BATCH_MS = 4000;
+const RESULT_UPLOAD_MERGE_WINDOW_MS = 30 * 60 * 1000;
+const pendingResultUploads = new Map();
 
+const buildResultUploadMessage = ({ actor, exam, count, multipleExams }) => {
+  if (multipleExams) {
+    return `${actor} uploaded ${count} result entries across multiple exams. Review and publish results.`;
+  }
   const subjectName = String(exam?.subject || exam?.subjectId?.name || '').trim();
   const className = String(getExamClassName(exam) || '').trim();
   const sectionName = String(getExamSectionName(exam) || '').trim();
-  const examTitle = String(exam?.title || '').trim();
+  const examBits = [String(exam?.title || '').trim(), subjectName].filter(Boolean).join(' - ');
+  const classBits = [className, sectionName].filter(Boolean).join(' / ');
+  return `${actor} uploaded ${count} result entr${count === 1 ? 'y' : 'ies'} for ${examBits || 'an exam'}${classBits ? ` (${classBits})` : ''}. Review and publish results.`;
+};
+
+const flushTeacherResultUpload = async ({
+  schoolId, campusId, teacherId, teacherName, exam, uploadedCount, multipleExams,
+}) => {
+  const subjectName = String(exam?.subject || exam?.subjectId?.name || '').trim();
+  const className = String(getExamClassName(exam) || '').trim();
+  const sectionName = String(getExamSectionName(exam) || '').trim();
   const actor = teacherName || 'Teacher';
 
-  let message = '';
-  if (multipleExams) {
-    message = `${actor} uploaded ${uploadedCount} result entries across multiple exams. Review and publish results.`;
-  } else {
-    const examBits = [examTitle, subjectName].filter(Boolean).join(' - ');
-    const classBits = [className, sectionName].filter(Boolean).join(' / ');
-    message = `${actor} uploaded ${uploadedCount} result entr${uploadedCount === 1 ? 'y' : 'ies'} for ${examBits || 'an exam'}${classBits ? ` (${classBits})` : ''}. Review and publish results.`;
+  // Merge into this teacher's recent notification for the same exam.
+  if (!multipleExams && exam?._id) {
+    const existing = await Notification.findOne({
+      schoolId,
+      title: 'Teacher Uploaded Results',
+      createdByTeacherId: teacherId,
+      'relatedEntity.entityId': exam._id,
+      updatedAt: { $gte: new Date(Date.now() - RESULT_UPLOAD_MERGE_WINDOW_MS) },
+    }).sort({ updatedAt: -1 });
+    if (existing) {
+      const prior = Number((/uploaded (\d+) result/.exec(existing.message || '') || [])[1] || 0);
+      existing.message = buildResultUploadMessage({ actor, exam, count: prior + uploadedCount, multipleExams });
+      existing.readBy = []; // surface it as unread again
+      await existing.save();
+      return;
+    }
   }
 
   await Notification.create({
     schoolId,
     campusId: campusId || null,
     title: 'Teacher Uploaded Results',
-    message,
+    message: buildResultUploadMessage({ actor, exam, count: uploadedCount, multipleExams }),
     audience: 'Admin',
     type: 'result',
     priority: 'high',
@@ -276,6 +329,37 @@ const notifyAdminTeacherResultUpload = async ({
     createdByTeacherId: teacherId,
     createdByName: actor,
   });
+};
+
+const notifyAdminTeacherResultUpload = async ({
+  schoolId,
+  campusId,
+  teacherId,
+  teacherName,
+  exam,
+  uploadedCount = 1,
+  multipleExams = false,
+}) => {
+  if (!schoolId || !teacherId) return;
+  const key = `${schoolId}:${teacherId}:${multipleExams ? 'multi' : String(exam?._id || 'none')}`;
+  const pending = pendingResultUploads.get(key);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pending.args.uploadedCount += Number(uploadedCount) || 0;
+    pending.args.exam = exam || pending.args.exam;
+  }
+  const entry = pending || {
+    args: { schoolId, campusId, teacherId, teacherName, exam, uploadedCount: Number(uploadedCount) || 0, multipleExams },
+  };
+  // Timers keep the AsyncLocalStorage tenant context they were created in.
+  entry.timer = setTimeout(() => {
+    pendingResultUploads.delete(key);
+    flushTeacherResultUpload(entry.args).catch((err) => {
+      console.warn('Teacher result-upload notification failed', err?.message);
+    });
+  }, RESULT_UPLOAD_BATCH_MS);
+  if (entry.timer.unref) entry.timer.unref();
+  pendingResultUploads.set(key, entry);
 };
 
 const normalizeText = (value) => String(value || '').trim().toLowerCase();
@@ -442,7 +526,16 @@ const createConsolidatedTeacherExamNotifications = async ({
   };
 
   const title = `Exam Duty Assigned: ${groupTitle}`;
-  const messageFor = (count) => `You have been assigned invigilation duty for ${count} exam${count !== 1 ? 's' : ''} in ${groupTitle}.`;
+  // One line per teacher covering the whole duty window — not one per subject/date.
+  const fmtDutyDate = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const dutyRange = (list = []) => {
+    const dates = list.map((r) => String(r?.date || '').slice(0, 10)).filter(Boolean).sort();
+    if (!dates.length) return '';
+    const from = fmtDutyDate(dates[0]);
+    const to = fmtDutyDate(dates[dates.length - 1]);
+    return from === to ? ` on ${from}` : ` from ${from} to ${to}`;
+  };
+  const messageFor = (count, list) => `You have exam duty for ${groupTitle}${dutyRange(list)} (${count} exam${count !== 1 ? 's' : ''}). Open to see your full duty schedule.`;
   const results = [];
   for (const [teacherId, rawRows] of rowsByTeacher.entries()) {
     const rows = dedupeRows(rawRows);
@@ -517,8 +610,8 @@ const createConsolidatedTeacherExamNotifications = async ({
     const isChange = Boolean(before);
     const patch = {
       message: isChange
-        ? `Your invigilation duty for ${groupTitle} has changed. You now have ${finalCount} exam${finalCount !== 1 ? 's' : ''} assigned.`
-        : messageFor(finalCount),
+        ? `Your exam duty for ${groupTitle} has changed — now${dutyRange(updated.examRoutine)} (${finalCount} exam${finalCount !== 1 ? 's' : ''}).`
+        : messageFor(finalCount, updated.examRoutine),
       title: isChange ? `Exam Duty Changed: ${groupTitle}` : title,
       eventType: isChange ? 'EXAM_DUTY_CHANGED' : 'EXAM_DUTY_ASSIGNED',
       kind: 'notification',
@@ -526,8 +619,9 @@ const createConsolidatedTeacherExamNotifications = async ({
       readBy: [],
     };
     updated = await Notification.findOneAndUpdate({ dedupeKey }, { $set: patch }, { new: true }) || updated;
-    // findOneAndUpdate never fires the model's post('save') hooks, so push by hand.
+    // findOneAndUpdate never fires the model's post('save') hooks, so push + live-ping by hand.
     sendPushForNotification(updated).catch(() => {});
+    Notification.emitCreated(updated);
     results.push(updated);
   }
   return results;
@@ -631,10 +725,16 @@ const resolveResultScore = ({ marks, status, examMaxMarks, requireMarks = true }
 
 
 const router = express.Router();
+const { studentDashboardCache } = require('../utils/responseCache');
 const { createResponseCache } = require('../utils/responseCache');
 // Parent exam schedule: 60s per-parent cache; any exam write here clears it.
 const parentScheduleCache = createResponseCache({ ttlMs: 60 * 1000 });
 router.use(parentScheduleCache.invalidateOnWrite);
+// Admit cards change only when exams are edited here (any write clears it) — keep them 5 min
+const admitCardsCache = createResponseCache({ ttlMs: 5 * 60 * 1000 });
+router.use(admitCardsCache.invalidateOnWrite);
+const teacherExamCache = createResponseCache({ ttlMs: 15 * 1000, maxEntries: 200 });
+router.use(teacherExamCache.invalidateOnWrite);
 
 /* ══════════════════════════════════════════════════════════
    EXAM GROUPS  (parent level)
@@ -652,6 +752,7 @@ router.get('/groups', adminAuth, async (req, res) => {
       return res.json(cached.data);
     }
     const filter = { schoolId, ...(campusId ? { campusId } : {}) };
+    const genAtStart = examGroupsCacheGen;
 
     const [groups, exams] = await Promise.all([
       ExamGroup.find(filter)
@@ -680,7 +781,10 @@ router.get('/groups', adminAuth, async (req, res) => {
     });
 
     const payload = groups.map(g => ({ ...g, subjects: examsByGroup.get(String(g._id)) || [] }));
-    examGroupsCache.set(cacheKey, { data: payload, expires: Date.now() + EXAM_GROUPS_CACHE_TTL_MS });
+    if (genAtStart === examGroupsCacheGen) {
+      examGroupsCache.set(cacheKey, { data: payload, expires: Date.now() + EXAM_GROUPS_CACHE_TTL_MS });
+    }
+    res.set('Cache-Control', 'no-store');
     res.json(payload);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -688,7 +792,7 @@ router.get('/groups', adminAuth, async (req, res) => {
 });
 
 // GET /groups/student-schedule — exam schedule visible for the logged-in student
-router.get('/groups/student-schedule', authStudent, async (req, res) => {
+router.get('/groups/student-schedule', authStudent, parentScheduleCache.cache, async (req, res) => {
   try {
     const schoolId = req.schoolId || req.user?.schoolId || null;
     if (!schoolId) return res.status(400).json({ error: 'schoolId is required' });
@@ -764,7 +868,7 @@ router.get('/groups/student-schedule', authStudent, async (req, res) => {
 });
 
 // GET /groups/student-admit-cards - published exam routines for the logged-in student's admit cards
-router.get('/groups/student-admit-cards', authStudent, parentScheduleCache.cache, async (req, res) => {
+router.get('/groups/student-admit-cards', authStudent, admitCardsCache.cache, async (req, res) => {
   try {
     const schoolId = req.schoolId || req.user?.schoolId || null;
     if (!schoolId) return res.status(400).json({ error: 'schoolId is required' });
@@ -781,7 +885,8 @@ router.get('/groups/student-admit-cards', authStudent, parentScheduleCache.cache
 
     const filter = { schoolId, ...(campusId ? { campusId } : {}) };
     const [groups, exams, school, principal] = await Promise.all([
-      ExamGroup.find(filter)
+      // class tests / quizzes have no admit card
+      ExamGroup.find({ ...filter, examMode: { $ne: 'class_test' } })
         .populate({ path: 'classId', select: 'name academicYearId', populate: { path: 'academicYearId', select: 'name isActive' } })
         .populate('sectionId', 'name classId')
         .sort({ startDate: 1, createdAt: -1 })
@@ -827,6 +932,7 @@ router.get('/groups/student-admit-cards', authStudent, parentScheduleCache.cache
         fatherName: student.fatherName || '',
         motherName: student.motherName || '',
         academicYear: student.academicYear || '',
+        admitQr: signAdmitQr(student._id, schoolId),
       },
       groups: groupsPayload,
       school: { name: school?.name || '', address: school?.address || '', logo: school?.logo?.secure_url || school?.logo?.url || null, board: school?.board === 'Other' ? (school?.boardOther || '') : (school?.board || ''), phone: school?.contactPhone || '', email: school?.contactEmail || '' },
@@ -977,7 +1083,7 @@ router.get('/groups/parent-schedule', authParent, parentScheduleCache.cache, asy
 });
 
 // GET /groups/parent-admit-cards - published admit cards for every linked child
-router.get('/groups/parent-admit-cards', authParent, parentScheduleCache.cache, async (req, res) => {
+router.get('/groups/parent-admit-cards', authParent, admitCardsCache.cache, async (req, res) => {
   try {
     const parent = await ParentUser.findById(req.user.id).select('schoolId campusId childrenIds children').lean();
     if (!parent) return res.status(404).json({ error: 'Parent not found' });
@@ -1005,7 +1111,8 @@ router.get('/groups/parent-admit-cards', authParent, parentScheduleCache.cache, 
 
     const filter = { schoolId, ...(campusId ? { campusId } : {}) };
     const [groups, exams, school, principal] = await Promise.all([
-      ExamGroup.find(filter)
+      // class tests / quizzes have no admit card
+      ExamGroup.find({ ...filter, examMode: { $ne: 'class_test' } })
         .populate({ path: 'classId', select: 'name academicYearId', populate: { path: 'academicYearId', select: 'name isActive' } })
         .populate('sectionId', 'name classId')
         .sort({ startDate: 1, createdAt: -1 })
@@ -1045,6 +1152,7 @@ router.get('/groups/parent-admit-cards', authParent, parentScheduleCache.cache, 
         fatherName: student.fatherName || '',
         motherName: student.motherName || '',
         academicYear: student.academicYear || '',
+        admitQr: signAdmitQr(student._id, schoolId),
       groups: publishedGroups
         .filter((group) => studentMatchesExamScope(student, group))
         .map((group) => buildAdmitCardGroupPayload(group, examsByGroup.get(String(group._id)) || []))
@@ -1061,13 +1169,20 @@ router.get('/groups/parent-admit-cards', authParent, parentScheduleCache.cache, 
   }
 });
 // POST /groups — create group
+const EXAM_MODES = new Set(['formal', 'class_test']);
+const OWN_CLASSROOM_VENUE = 'Own classroom';
+const normalizeExamMode = (value) => (EXAM_MODES.has(String(value || '').trim()) ? String(value).trim() : null);
+
 router.post('/groups', adminAuth, async (req, res) => {
   try {
     const schoolId = resolveSchoolId(req, res);
     if (!schoolId) return;
     const campusId = resolveCampusId(req);
-    const { title, term, classId, sectionId, status, startDate, endDate, startTime } = req.body || {};
+    const { title, term, classId, sectionId, status, startDate, endDate, startTime, examMode } = req.body || {};
     const normalizedGroupStatus = status ? String(status).trim() : 'Scheduled';
+    if (examMode !== undefined && !normalizeExamMode(examMode)) {
+      return res.status(400).json({ error: 'examMode must be formal or class_test' });
+    }
 
     if (!title?.trim()) return res.status(400).json({ error: 'Exam group title is required' });
     if (!EXAM_GROUP_STATUS_OPTIONS.has(normalizedGroupStatus)) {
@@ -1097,6 +1212,7 @@ router.post('/groups', adminAuth, async (req, res) => {
       grade:   classDoc?.name  || '',
       section: sectionDoc?.name || '',
       status: normalizedGroupStatus,
+      examMode: normalizeExamMode(examMode) || 'formal',
       startDate: startDate || '',
       endDate:   endDate   || '',
       startTime: startTime || '',
@@ -1166,11 +1282,16 @@ router.put('/groups/:groupId', adminAuth, async (req, res) => {
     const schoolId = resolveSchoolId(req, res);
     if (!schoolId) return;
     const campusId = resolveCampusId(req);
-    const { title, term, classId, sectionId, status, startDate, endDate, startTime, attachment } = req.body || {};
+    const { title, term, classId, sectionId, status, startDate, endDate, startTime, attachment, examMode } = req.body || {};
 
     const updates = {};
     if (title !== undefined) updates.title = title.trim();
     if (term !== undefined) updates.term = term;
+    if (examMode !== undefined) {
+      const mode = normalizeExamMode(examMode);
+      if (!mode) return res.status(400).json({ error: 'examMode must be formal or class_test' });
+      updates.examMode = mode;
+    }
     let isPublishing = false;
     if (status !== undefined) {
       const normalizedGroupStatus = String(status).trim();
@@ -1552,13 +1673,19 @@ router.post("/add", adminAuth, async (req, res) => {
         if (academicContext.error) {
           return res.status(400).json({ error: academicContext.error });
         }
-        const roomResult = await resolveExamRoom({ schoolId, campusId, roomId });
+        const parentGroup = groupId && mongoose.isValidObjectId(groupId)
+          ? await ExamGroup.findOne({ _id: groupId, schoolId }).select('examMode').lean()
+          : null;
+        const isClassTest = parentGroup?.examMode === 'class_test';
+        const roomResult = isClassTest ? { roomDoc: null } : await resolveExamRoom({ schoolId, campusId, roomId });
         if (roomResult.error) {
           return res.status(400).json({ error: roomResult.error });
         }
-        const roomVenue = roomResult.roomDoc
-          ? `${roomResult.roomDoc.floorId?.buildingId?.name || 'Building'} / ${roomResult.roomDoc.floorId?.name || 'Floor'} / ${roomResult.roomDoc.roomNumber}`
-          : '';
+        const roomVenue = isClassTest
+          ? OWN_CLASSROOM_VENUE
+          : roomResult.roomDoc
+            ? `${roomResult.roomDoc.floorId?.buildingId?.name || 'Building'} / ${roomResult.roomDoc.floorId?.name || 'Floor'} / ${roomResult.roomDoc.roomNumber}`
+            : '';
         const { classDoc, sectionDoc, subjectDoc } = academicContext;
         const computedStudentCount = await resolveExamStudentCount({
           schoolId,
@@ -1621,6 +1748,12 @@ router.post("/add", adminAuth, async (req, res) => {
         clearExamGroupsCache();
         if (exam.groupId) {
           refreshNoticesForGroupId({ schoolId, campusId: campusId || null, groupId: exam.groupId }).catch(() => {});
+        }
+        if (exam.instructor) {
+          scheduleTeacherDutySync({
+            schoolId, campusId: campusId || null, groupId: exam.groupId, exam,
+            createdBy: req.admin?.id || null, createdByName: req.admin?.name || req.admin?.username || '',
+          });
         }
         res.status(201).json({message: "Exam added successfully", exam});
     } catch(err) {
@@ -1744,6 +1877,12 @@ router.put("/:id", adminAuth, async (req, res) => {
     if (exam.groupId) {
       refreshNoticesForGroupId({ schoolId: exam.schoolId, campusId: exam.campusId || null, groupId: exam.groupId }).catch(() => {});
     }
+    if (exam.instructor || existingExam.instructor) {
+      scheduleTeacherDutySync({
+        schoolId: exam.schoolId, campusId: exam.campusId || null, groupId: exam.groupId, exam,
+        createdBy: req.admin?.id || null, createdByName: req.admin?.name || req.admin?.username || '',
+      });
+    }
     res.status(200).json({ message: 'Exam updated successfully', exam });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -1810,6 +1949,25 @@ const adminOrTeacherAuth = async (req, res, next) => {
     return teacherAuth(req, res, next);
 };
 
+const PUBLISHED_RESULT_LOCK = 'Published results are locked. Ask an admin to unpublish this result before editing it.';
+const teacherResultWriteFilter = (isTeacher) => isTeacher ? { published: { $ne: true } } : {};
+
+const upsertResult = async (filter, updates, isTeacher) => {
+  try {
+    return await ExamResult.findOneAndUpdate(
+      { ...filter, ...teacherResultWriteFilter(isTeacher) },
+      updates,
+      { new: true, upsert: true, runValidators: true }
+    );
+  } catch (err) {
+    // The unique exam/student index blocks inserting a replacement for a locked result.
+    if (isTeacher && err.code === 11000 && await ExamResult.exists({ ...filter, published: true })) {
+      throw Object.assign(new Error(PUBLISHED_RESULT_LOCK), { status: 409 });
+    }
+    throw err;
+  }
+};
+
 router.post("/results", adminOrTeacherAuth, async (req, res) => {
   // #swagger.tags = ['Exams']
     try {
@@ -1857,7 +2015,7 @@ router.post("/results", adminOrTeacherAuth, async (req, res) => {
           return res.status(400).json({ error: scoreResult.error });
         }
 
-        const result = await ExamResult.findOneAndUpdate(
+        const result = await upsertResult(
             { examId, studentId, schoolId, ...(campusId ? { campusId } : {}) },
             {
                 schoolId,
@@ -1870,7 +2028,7 @@ router.post("/results", adminOrTeacherAuth, async (req, res) => {
                 status: scoreResult.status,
                 createdBy: req.user?.id || req.admin?.id || null,
             },
-            { new: true, upsert: true, runValidators: true }
+            req.userType === 'teacher'
         );
 
         if (req.userType === 'teacher') {
@@ -1915,12 +2073,16 @@ router.post("/results", adminOrTeacherAuth, async (req, res) => {
 
         res.status(201).json(result);
     } catch (err) {
-        res.status(400).json({ error: err.message });
+        res.status(err.status === 409 ? 409 : 400).json({ error: err.message });
     }
 });
 
 // List results for an exam (admin/teacher)
-router.get("/results", adminOrTeacherAuth, async (req, res) => {
+const isTeacherResultsOverview = (req) => req.userType === 'teacher' && req.query.teacherOverview === 'true';
+
+router.get("/results", adminOrTeacherAuth, (req, res, next) => {
+  return isTeacherResultsOverview(req) ? teacherExamCache.cache(req, res, next) : next();
+}, async (req, res) => {
   // #swagger.tags = ['Exams']
     try {
         const schoolId = req.schoolId || req.user?.schoolId || null;
@@ -1930,10 +2092,12 @@ router.get("/results", adminOrTeacherAuth, async (req, res) => {
         const filter = { schoolId, ...(campusId ? { campusId } : {}) };
         if (examId) filter.examId = examId;
         if (studentId) filter.studentId = studentId;
-        const results = await ExamResult.find(filter)
-            .populate('studentId', 'name grade section roll academicYear')
-            .populate('examId', 'title subject date term grade section classId sectionId subjectId marks')
-            .lean();
+        const overview = isTeacherResultsOverview(req);
+        const query = ExamResult.find(filter)
+            .populate('examId', 'title subject date term grade section classId sectionId subjectId marks');
+        if (overview && !grade && !section) query.select('examId status published');
+        else query.populate('studentId', 'name grade section roll academicYear');
+        const results = await query.lean();
 
         let scopedResults = results;
         if (req.userType === 'teacher') {
@@ -1956,6 +2120,10 @@ router.get("/results", adminOrTeacherAuth, async (req, res) => {
             : true;
           return matchesGrade && matchesSection && matchesSubject;
         });
+
+        if (overview) {
+          return res.json(filtered.map(({ examId, status, published }) => ({ examId: examId?._id, status, published })));
+        }
 
         // Optionally enrich with rank, percentile, and pre/post delta when examId is known
         if (enrich === 'true' && examId) {
@@ -2199,6 +2367,7 @@ router.get("/results/exam-students", adminOrTeacherAuth, async (req, res) => {
           marks: existing?.marks ?? null,
           gradeValue: existing?.grade || '',
           status: existing?.status || null,
+          remarks: existing?.remarks || '',
           published: Boolean(existing?.published),
         };
       })
@@ -2265,7 +2434,14 @@ router.get("/results/admin", adminAuth, async (req, res) => {
 });
 
 // Student fetch their results
-router.get("/results/me", authStudent, async (req, res) => {
+const studentResultsCacheMw = (req, res, next) => {
+  if (req.query.refresh === 'true') {
+    studentDashboardCache.clearUser(req.user.id);
+    return next();
+  }
+  return studentDashboardCache.cache(req, res, next);
+};
+const studentExamResultsHandler = async (req, res) => {
   // #swagger.tags = ['Exams']
     try {
         const schoolId = req.schoolId || req.user?.schoolId || null;
@@ -2273,20 +2449,40 @@ router.get("/results/me", authStudent, async (req, res) => {
         const campusId = req.campusId || null;
         const studentId = req.user.id;
 
-        const results = await ExamResult.find({
-          schoolId,
-          studentId,
-          published: true,
-          ...(campusId ? { campusId } : {}),
-        })
+        const scope = { schoolId, ...(campusId ? { campusId } : {}) };
+        const [results, student, activeYear, promotions] = await Promise.all([
+          ExamResult.find({ ...scope, studentId, published: true })
             .populate('examId', 'title subject date term grade section classId sectionId subjectId groupId marks')
             .populate('studentId', 'name roll grade section academicYear studentCode admissionNumber username')
-            .lean();
+            .lean(),
+          StudentUser.findOne({ ...scope, _id: studentId }).select('classId grade academicYear').lean(),
+          AcademicYear.findOne({ schoolId, isActive: true }).select('name').lean(),
+          PromotionHistory.find({ ...scope, studentIds: studentId })
+            .select('fromClass fromAcademicYear toClass toAcademicYear').lean(),
+        ]);
+
+        const groupIds = [...new Set(results.map(result => toIdString(result.examId?.groupId)).filter(Boolean))];
+        const classIds = [...new Set([student?.classId, ...results.map(result => result.examId?.classId)].map(toIdString).filter(Boolean))];
+        const [groups, classes] = await Promise.all([
+          groupIds.length ? ExamGroup.find({ ...scope, _id: { $in: groupIds } })
+            .select('classId sectionId startDate endDate').lean() : [],
+          classIds.length ? ClassModel.find({ ...scope, _id: { $in: classIds } })
+            .select('name academicYearId').populate({ path: 'academicYearId', select: 'name', match: { schoolId } }).lean() : [],
+        ]);
+        const groupsById = new Map(groups.map(group => [toIdString(group._id), group]));
+        const classesById = new Map(classes.map(classDoc => [toIdString(classDoc._id), classDoc]));
+        const studentClass = classesById.get(toIdString(student?.classId));
 
         // Enrich each result with rank, percentile, and pre/post delta in parallel
         const enriched = await Promise.all(results.map(async (result) => {
           const examId = result.examId?._id || result.examId;
           if (!examId) return result;
+          const group = groupsById.get(toIdString(result.examId?.groupId));
+          const groupMatchesExam = group && ['classId', 'sectionId'].every(field =>
+            !group[field] || !result.examId[field] || toIdString(group[field]) === toIdString(result.examId[field])
+          );
+          const examGroupSchedule = groupMatchesExam ? { startDate: group.startDate, endDate: group.endDate } : null;
+          const examClass = classesById.get(toIdString(result.examId?.classId));
 
           // All published results for the same exam (for rank/percentile)
           const allForExam = await ExamResult.find({ examId, published: true, schoolId }).select('marks studentId').lean();
@@ -2318,10 +2514,27 @@ router.get("/results/me", authStudent, async (req, res) => {
             }
           }
 
-          return { ...result, rank, percentile, total, delta };
+          return {
+            ...result,
+            examGroupSchedule,
+            examSession: examClass?.academicYearId?.name || '',
+            examClassName: examClass?.name || result.examId?.grade || '',
+            rank, percentile, total, delta,
+          };
         }));
 
-        res.json({ success: true, data: enriched });
+        res.json({
+          success: true,
+          data: enriched,
+          academicContext: {
+            activeSession: activeYear?.name || studentClass?.academicYearId?.name || student?.academicYear || '',
+            className: studentClass?.name || student?.grade || '',
+            history: promotions.flatMap(promotion => [
+              { session: promotion.fromAcademicYear, className: promotion.fromClass },
+              { session: promotion.toAcademicYear, className: promotion.toClass },
+            ]),
+          },
+        });
         logStudentPortalEvent(req, {
             feature: 'results',
             action: 'exam_results.fetch',
@@ -2342,7 +2555,10 @@ router.get("/results/me", authStudent, async (req, res) => {
         });
         res.status(500).json({ error: err.message });
     }
-});
+};
+router.get('/results/me', authStudent, studentResultsCacheMw, studentExamResultsHandler);
+// Reused by the parent portal (routes/parentResultsRoutes.js).
+router.studentExamResultsHandler = studentExamResultsHandler;
 
 // Bulk upload results via Excel (admin/teacher)
 router.post("/results/bulk-upload", adminOrTeacherAuth, upload.single('file'), async (req, res) => {
@@ -2474,7 +2690,7 @@ router.post("/results/bulk-upload", adminOrTeacherAuth, upload.single('file'), a
                         : scoreResult.status === 'fail' ? 'Not Promoted'
                         : '';
 
-                    await ExamResult.findOneAndUpdate(
+                    await upsertResult(
                         { examId, studentId, schoolId, ...(campusId ? { campusId } : {}) },
                         {
                         schoolId,
@@ -2487,7 +2703,7 @@ router.post("/results/bulk-upload", adminOrTeacherAuth, upload.single('file'), a
                         status: scoreResult.status,
                         createdBy: req.user?.id || req.admin?.id || null,
                         },
-                        { new: true, upsert: true, runValidators: true }
+                        isTeacherUser
                     );
 
                     successCount++;
@@ -2707,13 +2923,19 @@ router.put("/results/:id", adminOrTeacherAuth, async (req, res) => {
     }
 
     const updated = await ExamResult.findOneAndUpdate(
-      { _id: id, schoolId, ...(campusId ? { campusId } : {}) },
+      { _id: id, schoolId, ...(campusId ? { campusId } : {}), ...teacherResultWriteFilter(req.userType === 'teacher') },
       updates,
       { new: true, runValidators: true }
     )
       .populate('studentId', 'name grade section roll academicYear')
       .populate('examId', 'title subject date term grade section classId sectionId subjectId')
       .lean();
+
+    if (!updated) {
+      return req.userType === 'teacher'
+        ? res.status(409).json({ error: PUBLISHED_RESULT_LOCK })
+        : res.status(404).json({ error: 'Result not found' });
+    }
 
     if (req.userType === 'teacher') {
       const teacherId = req.user?.id || null;
@@ -2789,7 +3011,14 @@ router.delete("/results/:id", adminOrTeacherAuth, async (req, res) => {
       _id: id,
       schoolId,
       ...(campusId ? { campusId } : {}),
+      ...teacherResultWriteFilter(req.userType === 'teacher'),
     }).lean();
+
+    if (!deleted) {
+      return req.userType === 'teacher'
+        ? res.status(409).json({ error: PUBLISHED_RESULT_LOCK })
+        : res.status(404).json({ error: 'Result not found' });
+    }
 
     res.status(200).json({ message: 'Result deleted successfully' });
   } catch (err) {
@@ -2923,7 +3152,7 @@ router.put("/results/:id/publish", adminAuth, async (req, res) => {
 });
 
 // Teacher exam management (scoped by allocations)
-router.get('/teacher/manage', teacherAuth, async (req, res) => {
+router.get('/teacher/manage', teacherAuth, teacherExamCache.cache, async (req, res) => {
   try {
     const schoolId = req.schoolId || req.user?.schoolId || null;
     const campusId = req.campusId || req.user?.campusId || null;
@@ -2940,6 +3169,17 @@ router.get('/teacher/manage', teacherAuth, async (req, res) => {
       .sort({ date: -1, createdAt: -1 })
       .lean();
     exams = exams.filter((exam) => canTeacherManageExam(scopeKeys, exam));
+
+    if (req.query.includeStudentCounts === 'true') {
+      const countsByRoster = new Map();
+      exams = await Promise.all(exams.map(async (exam) => {
+        const roster = JSON.stringify([getExamClassName(exam).trim(), getExamSectionName(exam).trim()]);
+        if (!countsByRoster.has(roster)) {
+          countsByRoster.set(roster, resolveExamStudentCount({ schoolId, campusId, exam }));
+        }
+        return { ...exam, rosterCount: await countsByRoster.get(roster) };
+      }));
+    }
 
     res.status(200).json(exams);
   } catch (err) {

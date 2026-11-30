@@ -316,6 +316,11 @@ const detailBullets = (notice) => {
   return bullets.slice(0, 4);
 };
 
+const getNoticeSender = (notice, doc) =>
+  notice?.createdByName?.trim() ||
+  doc?.signature?.filter(Boolean)?.slice(-1)?.[0] ||
+  'School Administration';
+
 const NoticeDetailPage = ({ notice, onBack, onFeedback }) => {
   const cat = categoryOf(notice);
   const Icon = {
@@ -330,12 +335,12 @@ const NoticeDetailPage = ({ notice, onBack, onFeedback }) => {
   const paragraphs = detailParagraphs(notice);
   const bullets = detailBullets(notice);
   const attachments = attachmentsForRole(notice?.attachments || [], 'parent').filter((attachment) => attachment?.url);
-  const sender = notice?.createdByName || doc?.signature?.filter(Boolean)?.slice(-1)?.[0] || 'School Administration';
+  const sender = getNoticeSender(notice, doc);
   const signature = doc?.signature?.filter(Boolean)?.slice(-1)?.[0] || sender;
   const title = notice?.title || doc?.subject || 'School Notice';
 
   return (
-    <motion.div variants={PAGE_MOTION} initial="hidden" animate="show" className="h-[calc(100dvh-8.5rem)] overflow-hidden bg-[#f5f8ff] p-3 text-[#10145c] sm:h-[calc(100dvh-6.5rem)] sm:p-3 lg:h-[calc(100dvh-8rem)] lg:p-3">
+    <motion.div variants={PAGE_MOTION} initial="hidden" animate="show" className="h-full overflow-hidden bg-[#f5f8ff] p-3 text-[#10145c]">
       <div className="mx-auto flex h-full max-w-[1500px] flex-col">
         <motion.div variants={ITEM_MOTION} className="mb-3 flex shrink-0 items-center gap-2 text-xs font-semibold sm:text-xs">
           <button type="button" onClick={onBack} aria-label="Back to notices" className="flex h-8 w-8 items-center justify-center rounded-full text-[#294375] transition hover:bg-white hover:text-blue-600">
@@ -357,7 +362,13 @@ const NoticeDetailPage = ({ notice, onBack, onFeedback }) => {
                 {notice?.isPinned && <span className="inline-flex items-center gap-2 rounded-full bg-rose-50 px-3 py-0.5 text-xs font-bold text-rose-600"><Pin size={15} fill="currentColor" />Pinned</span>}
               </div>
               <h1 className="text-xl font-black leading-tight tracking-tight text-[#070b49] sm:text-xl lg:text-3xl">{title}</h1>
-              <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-[#294375]"><span>{formatDate(notice?.createdAt || doc?.date)}</span><span className="hidden h-5 w-px bg-blue-200 sm:inline-block" /><span>From {sender}</span></p>
+              <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-[#294375]">
+                <span>{formatDate(notice?.createdAt || doc?.date)}</span>
+                <span className="inline-flex items-center gap-4 lg:hidden lg:pointer-coarse:inline-flex">
+                  <span className="hidden h-5 w-px bg-blue-200 sm:inline-block" />
+                  <span>From {sender}</span>
+                </span>
+              </p>
             </div>
           </header>
 
@@ -634,7 +645,7 @@ const ParentNotices = () => {
   }
 
   return (
-    <motion.div variants={PAGE_MOTION} initial="hidden" animate="show" className="flex h-[calc(100dvh-8.5rem)] flex-col overflow-hidden bg-[#f5f8ff] p-3 sm:h-[calc(100dvh-6.5rem)] sm:p-3 lg:h-[calc(100dvh-6rem)]">
+    <motion.div variants={PAGE_MOTION} initial="hidden" animate="show" className="flex h-full flex-col overflow-hidden bg-[#f5f8ff] p-3">
 
       {/* ================================================================= */}
       {/* HEADER                                                            */}
@@ -956,12 +967,8 @@ const ParentNotices = () => {
             const cat =
               categoryOf(notice);
 
-            const scope = [
-              notice?.className,
-              notice?.sectionName,
-            ]
-              .filter(Boolean)
-              .join(' · ');
+            const doc = isFormalNotice(notice) ? documentForRole(notice.document, 'parent') : null;
+            const sender = getNoticeSender(notice, doc);
             return (
               <motion.article
                 variants={ITEM_MOTION}
@@ -1104,25 +1111,9 @@ const ParentNotices = () => {
 
 
                     {/* Metadata */}
-                    {(scope ||
-                      notice?.createdByName) && (
-                      <p
-                        className="
-                          mt-0.5
-                          truncate
-                          text-[10px]
-                          text-slate-400
-                        "
-                      >
-                        {[
-                          notice?.createdByName &&
-                            `From ${notice.createdByName}`,
-                          scope,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </p>
-                    )}
+                    <p className="mt-0.5 text-xs font-medium text-slate-600 [overflow-wrap:anywhere] lg:hidden lg:pointer-coarse:block">
+                      From {sender}
+                    </p>
 
                   </div>
 

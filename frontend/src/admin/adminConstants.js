@@ -1,4 +1,6 @@
 import {
+  ScanLine,
+  ClipboardCheck,
   Home,
   BarChart3,
   Users,
@@ -26,7 +28,9 @@ import {
   Plus,
   Eye,
   UserX,
-  MessagesSquare
+  MessagesSquare,
+  Megaphone,
+  UserCog,
 } from 'lucide-react';
 
 export const ADMIN_MENU_ITEMS = [
@@ -86,6 +90,11 @@ export const ADMIN_MENU_ITEMS = [
     icon: CalendarDays,
     label: 'Holiday List',
     path: '/admin/holidays'
+  },
+  {
+    icon: Megaphone,
+    label: 'Admissions',
+    path: '/admin/admissions'
   },
   {
     icon: MessagesSquare,
@@ -158,6 +167,11 @@ export const ADMIN_MENU_ITEMS = [
     path: '/admin/admit-cards'
   },
   {
+    icon: ScanLine,
+    label: 'Exam Attendance',
+    path: '/admin/exam-attendance'
+  },
+  {
     icon: FileText,
     label: 'Result Management',
     path: '/admin/result'
@@ -185,7 +199,9 @@ export const ADMIN_MENU_ITEMS = [
     hasSubmenu: true,
     submenu: [
       { icon: UserRound, label: 'Profile & School', path: '/admin/settings' },
-      { icon: CreditCard, label: 'Payment Gateway', path: '/admin/settings/payment-gateway' }
+      { icon: CreditCard, label: 'Payment Gateway', path: '/admin/settings/payment-gateway' },
+      { icon: ClipboardCheck, label: 'Attendance Settings', path: '/admin/settings/attendance' },
+      { icon: UserCog, label: 'Roles & Access', path: '/admin/roles-access', ownerOnly: true }
     ]
   },
   {
@@ -209,14 +225,14 @@ export const ADMIN_MENU_SECTIONS = [
   { section: 'OVERVIEW', items: ['Analytics'] },
   {
     section: 'ACADEMIC MANAGEMENT',
-    items: ['Academic Setup', 'Teachers Management', 'Teacher Feedback', 'Routine Management', 'Exam Management', 'Admit Cards', 'Result Management', 'Report Cards'],
+    items: ['Academic Setup', 'Teachers Management', 'Teacher Feedback', 'Routine Management', 'Exam Management', 'Exam Attendance', 'Result Management', 'Report Cards'],
   },
-  { section: 'STUDENTS', items: ['Students', 'Parents', 'Student Promotion', 'Leave & Left Students'] },
+  { section: 'STUDENTS', items: ['Admissions', 'Students', 'Parents', 'Student Promotion', 'Leave & Left Students'] },
   { section: 'FEES MANAGEMENT', items: ['Create Fees', 'Fees Collection', 'Fee Receipts'] },
   { section: 'COMMUNICATION', items: ['Notices', 'Holiday List', 'Community Wall'] },
   { section: 'CAMPUS', items: ['Floor & Rooms'] },
   { section: 'HUMAN RESOURCES', items: ['HR'] },
   { section: 'SUPPORT', items: ['Support'] },
-  { section: 'SETTINGS', items: ['Profile & School', 'Payment Gateway'] },
+  { section: 'SETTINGS', items: ['Profile & School', 'Payment Gateway', 'Attendance Settings', 'Roles & Access'] },
 ];
 

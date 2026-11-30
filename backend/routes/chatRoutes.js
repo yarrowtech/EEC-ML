@@ -1020,30 +1020,8 @@ router.get('/contacts', chatCache.cache, async (req, res) => {
         avatar: teacher.profilePic || null,
       }));
 
-      const classmateFilter = {
-        schoolId,
-        _id: { $ne: student._id },
-        grade: { $regex: `^${escapeRegex(student.grade || '')}$`, $options: 'i' },
-      };
-      if (student.section) {
-        classmateFilter.section = { $regex: `^${escapeRegex(student.section)}$`, $options: 'i' };
-      }
-      const classmateCampus = buildCampusCondition(campusId);
-      if (classmateCampus) classmateFilter.$or = classmateCampus.$or;
-      const classmates = await StudentUser.find(classmateFilter)
-        .select('_id name username studentCode profilePic grade section campusId academicYear')
-        .lean();
-      const classmateContacts = classmates
-        .filter((classmate) => studentsShareChatCohort(student, classmate))
-        .map((classmate) => ({
-          _id: classmate._id,
-          name: classmate.name || classmate.username || classmate.studentCode || 'Student',
-          subtitle: classLabel,
-          userType: 'student',
-          avatar: classmate.profilePic || null,
-        }));
-
-      return res.json([...teacherContacts, ...classmateContacts]);
+      // Students start chats only with their assigned teachers (no classmates).
+      return res.json(teacherContacts);
     }
 
     if (userType === 'parent') {
@@ -1134,6 +1112,8 @@ router.get('/contacts', chatCache.cache, async (req, res) => {
         _id: s._id,
         name: s.name || s.username || s.studentCode || 'Student',
         subtitle: s.grade ? `Grade ${s.grade}${s.section ? ' - ' + s.section : ''}` : 'Student',
+        grade: s.grade || '',
+        section: s.section || '',
         userType: 'student',
         avatar: s.profilePic || null,
       }));
@@ -1290,8 +1270,42 @@ router.get('/threads', chatCache.cache, async (req, res) => {
         lastMessagePayload: null,
         unreadCount: unreadEntry?.count || 0,
         updatedAt: t.updatedAt,
+        lastSenderId: t.lastSenderId || null,
+        // Ticks for the list preview: recipient's unread count 0 => they've read up to the last message.
+        lastMessageSeen: !isGroup && Boolean(other?.userId)
+          && (t.unreadCounts?.find(u => String(u.userId) === String(other.userId))?.count || 0) === 0,
+        lastMessageDelivered: false,
       };
     });
+
+    // Delivered = recipient online now, or active at/after the last message was sent.
+    const tickCandidates = result.filter(t => t.threadType === 'direct' && t.otherParticipant?.userId
+      && String(t.lastSenderId || '') === String(userId) && !t.lastMessageSeen);
+    if (tickCandidates.length) {
+      const offlineByType = { student: new Set(), teacher: new Set(), parent: new Set() };
+      const lastSeenById = new Map();
+      tickCandidates.forEach((t) => {
+        const oid = String(t.otherParticipant.userId);
+        const snap = getPresenceSnapshot(oid);
+        if (snap.online) { t.lastMessageDelivered = true; return; }
+        if (snap.lastSeen) { lastSeenById.set(oid, snap.lastSeen); return; }
+        const type = String(t.otherParticipant.userType || '').toLowerCase();
+        if (offlineByType[type]) offlineByType[type].add(oid);
+      });
+      const tickModels = { student: StudentUser, teacher: TeacherUser, parent: ParentUser };
+      const docs = await Promise.all(Object.entries(offlineByType)
+        .filter(([, ids]) => ids.size)
+        .map(([type, ids]) => tickModels[type].find({ _id: { $in: [...ids] } }).select('_id lastActiveAt lastLoginAt').lean()));
+      docs.flat().forEach((d) => {
+        const at = d.lastActiveAt || d.lastLoginAt;
+        if (at) lastSeenById.set(String(d._id), at);
+      });
+      tickCandidates.forEach((t) => {
+        if (t.lastMessageDelivered) return;
+        const seenAt = lastSeenById.get(String(t.otherParticipant.userId));
+        t.lastMessageDelivered = Boolean(seenAt && t.lastMessageAt && new Date(seenAt) >= new Date(t.lastMessageAt));
+      });
+    }
 
     const threadIds = result.map((item) => item._id).filter(Boolean);
     if (threadIds.length > 0) {
@@ -1496,13 +1510,7 @@ router.post('/threads/direct', async (req, res) => {
     if (normalizedUserType === 'student') {
       const student = await getChatStudent({ userId: myId, schoolId, campusId });
       let allowed = false;
-      if (normalizedTargetType === 'student') {
-        allowed = await ensureStudentCanAccessStudent({
-          student,
-          targetStudent: otherUser,
-          campusId,
-        });
-      } else if (normalizedTargetType === 'teacher') {
+      if (normalizedTargetType === 'teacher') {
         allowed = await ensureStudentCanAccessTeacher({
           student,
           teacherId: otherId,
@@ -1510,7 +1518,7 @@ router.post('/threads/direct', async (req, res) => {
         });
       }
       if (!allowed) {
-        return res.status(403).json({ error: 'You can message only classmates in your section or assigned teachers' });
+        return res.status(403).json({ error: 'You can message only the teachers assigned to your class' });
       }
     }
 
@@ -1868,6 +1876,9 @@ router.post('/threads/:threadId/messages', async (req, res) => {
       schoolId,
       campusId: thread.campusId,
       seenBy: [{ userId, seenAt: new Date() }],
+      deliveredTo: (thread.participants || [])
+        .filter((p) => p.userId && String(p.userId) !== String(userId) && getPresenceSnapshot(String(p.userId)).online)
+        .map((p) => ({ userId: p.userId, deliveredAt: new Date() })),
     });
 
     // Update thread last message and increment unread for others
@@ -2037,6 +2048,7 @@ router.patch('/threads/:threadId/messages/:messageId', async (req, res) => {
             lastMessage: message.text || '[Encrypted message]',
             lastMessageAt: message.createdAt,
             message: payload,
+            edited: true,
           });
         }
       }

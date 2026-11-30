@@ -1,7 +1,18 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { clearCacheEntry, readCacheEntry, writeCacheEntry } from '../utils/studentCache';
-import { fetchCachedJson } from '../utils/studentApiCache';
+import { fetchCachedJson, peekCachedJson } from '../utils/studentApiCache';
+import { STUDENT_API_BASE, STUDENT_DASHBOARD_TTL_MS } from '../utils/studentDashboardPrefetch';
 import { AUTH_NOTICE, logoutAndRedirect } from '../utils/authSession';
+import { slugifyForUrl } from '../utils/urlSlug';
+import { loadSmartLearningSubjects } from '../utils/smartLearningMap';
+
+// Deep link to the practice-paper page for one subject/topic; ?paper / ?worksheet opens the item.
+// Topic page opened on its Practice tab (tryout questions).
+const tryoutPath = (subject, topic) => (subject && topic
+  ? `/student/smart-learning-courses/subject/${slugifyForUrl(subject)}/topic/${slugifyForUrl(topic)}?view=details&mode=practice`
+  : '/student/practice-papers');
+const normKey = (v) => String(v || '').trim().toLowerCase().replace(/[_-]+/g, ' ');
+
 import { useNotifications } from '../hooks/useNotifications';
 import {
   getStudentNotificationModule,
@@ -10,7 +21,13 @@ import {
   writeModuleSeenState,
 } from '../utils/moduleNotificationUtils';
 
-const StudentDashboardContext = createContext({
+// Keep ONE context object across Vite hot reloads. When this module is
+// re-evaluated, createContext() would otherwise return a new object: the
+// already-mounted provider keeps the old one while re-executed consumers read
+// the new one, find no provider, and fall back to the default
+// ({ loading: true, ... }) — so the dashboard showed no data until a hard refresh.
+const CONTEXT_KEY = '__eecStudentDashboardContext__';
+const StudentDashboardContext = globalThis[CONTEXT_KEY] || createContext({
   loading: true,
   error: '',
   profile: null,
@@ -27,10 +44,36 @@ const StudentDashboardContext = createContext({
   markModuleVisited: () => {},
   refresh: () => {},
 });
+globalThis[CONTEXT_KEY] = StudentDashboardContext;
 
-const DASHBOARD_CACHE_KEY = 'studentDashboardCacheV1';
+const DASHBOARD_CACHE_KEY = 'studentDashboardCacheV2';
 const DASHBOARD_CACHE_TTL_MS = 2 * 60 * 1000;
-const STUDENT_API_CACHE_TTL_MS = 5 * 60 * 1000;
+const STUDENT_API_CACHE_TTL_MS = STUDENT_DASHBOARD_TTL_MS;
+const DASHBOARD_URL = `${STUDENT_API_BASE}/api/student/auth/dashboard`;
+const CLASS_TEACHER_URL = `${STUDENT_API_BASE}/api/student/auth/class-teacher`;
+
+const toDashboardData = (payload, classTeacher = null) => ({
+  profile: payload?.profile || null,
+  classTeacher,
+  stats: payload?.stats || null,
+  course: payload?.course || null,
+  recentAttendance: payload?.recentAttendance || [],
+});
+
+// Payloads cached before the backend added schoolCoverImage must be refetched,
+// otherwise the hero card keeps showing the placeholder until the TTL runs out.
+const isCurrentDashboardShape = (payload) =>
+  Boolean(payload?.profile && Object.prototype.hasOwnProperty.call(payload.profile, 'schoolCoverImage'));
+
+// Last-known dashboard (session cache, else the persistent API cache — which
+// the login prefetch fills) so the screen paints without a spinner.
+const readInitialDashboard = () => {
+  const session = readCacheEntry(DASHBOARD_CACHE_KEY)?.data;
+  if (session) return session;
+  const api = peekCachedJson(DASHBOARD_URL);
+  if (!api?.data || !isCurrentDashboardShape(api.data)) return null;
+  return toDashboardData(api.data, peekCachedJson(CLASS_TEACHER_URL)?.data?.teacher || null);
+};
 
 const emptyData = {
   profile: null,
@@ -41,8 +84,9 @@ const emptyData = {
 };
 
 export const StudentDashboardProvider = ({ children }) => {
-  const initialCachedEntryRef = useRef(readCacheEntry(DASHBOARD_CACHE_KEY));
-  const initialCachedData = initialCachedEntryRef.current?.data || null;
+  const initialCachedEntryRef = useRef(undefined);
+  if (initialCachedEntryRef.current === undefined) initialCachedEntryRef.current = readInitialDashboard();
+  const initialCachedData = initialCachedEntryRef.current;
   const [loading, setLoading] = useState(!initialCachedData);
   const [error, setError] = useState('');
   const [data, setData] = useState(initialCachedData || emptyData);
@@ -75,9 +119,11 @@ export const StudentDashboardProvider = ({ children }) => {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       };
-      const dashboardResult = await fetchCachedJson(`${import.meta.env.VITE_API_URL}/api/student/auth/dashboard`, {
+      const cachedDashboard = peekCachedJson(DASHBOARD_URL);
+      const staleShape = cachedDashboard?.data && !isCurrentDashboardShape(cachedDashboard.data);
+      const dashboardResult = await fetchCachedJson(DASHBOARD_URL, {
         ttlMs: STUDENT_API_CACHE_TTL_MS,
-        forceRefresh,
+        forceRefresh: forceRefresh || staleShape,
         fetchOptions: {
           signal: controller.signal,
           headers,
@@ -85,20 +131,14 @@ export const StudentDashboardProvider = ({ children }) => {
       });
 
       const payload = dashboardResult?.data || {};
-      const nextData = {
-        profile: payload.profile || null,
-        classTeacher: null,
-        stats: payload.stats || null,
-        course: payload.course || null,
-        recentAttendance: payload.recentAttendance || [],
-      };
+      const nextData = toDashboardData(payload, peekCachedJson(CLASS_TEACHER_URL)?.data?.teacher || null);
       writeCacheEntry(DASHBOARD_CACHE_KEY, nextData, DASHBOARD_CACHE_TTL_MS);
       if (!isMountedRef.current) return;
       setData(nextData);
 
       // Class-teacher metadata is secondary. Do not delay the dashboard when
       // this endpoint is slow or unavailable.
-      fetchCachedJson(`${import.meta.env.VITE_API_URL}/api/student/auth/class-teacher`, {
+      fetchCachedJson(CLASS_TEACHER_URL, {
         ttlMs: STUDENT_API_CACHE_TTL_MS,
         fetchOptions: {
           signal: controller.signal,
@@ -136,20 +176,52 @@ export const StudentDashboardProvider = ({ children }) => {
     const token = localStorage.getItem('token');
     if (!token || typeof fetch !== 'function' || localStorage.getItem('userType') !== 'Student') return;
     const headers = { Authorization: `Bearer ${token}` };
+    // Tryouts the teacher added (from the shared Smart Learning map), each with the
+    // student's own latest score. Not-yet-practised tryouts come first, then the
+    // lowest scores, so the dashboard nudges toward what needs practice.
     try {
-      const [paperPayload, assignmentPayload] = await Promise.all([
-        fetch(`${import.meta.env.VITE_API_URL}/api/practice-papers/student/papers?limit=100`, { headers }).then((r) => r.ok ? r.json() : null),
-        fetch(`${import.meta.env.VITE_API_URL}/api/assignment/student/assignments`, { headers }).then((r) => r.ok ? r.json() : null),
+      const [subjects, resultsPayload] = await Promise.all([
+        loadSmartLearningSubjects(),
+        fetch(`${import.meta.env.VITE_API_URL}/api/lesson-plans/student/tryout-results`, { headers }).then((r) => (r.ok ? r.json() : null)),
       ]);
-      const papers = (Array.isArray(paperPayload?.papers) ? paperPayload.papers : []).filter((paper) => paper.studentStatus !== 'completed');
-      const assignments = (Array.isArray(assignmentPayload) ? assignmentPayload : []).filter((assignment) => {
-        const type = String(assignment?.type || '').toLowerCase();
-        return type.includes('worksheet') && !['submitted', 'graded', 'late'].includes(String(assignment?.submissionStatus || '').toLowerCase());
+      const results = Array.isArray(resultsPayload?.results) ? resultsPayload.results : [];
+      const reminders = [];
+      subjects.forEach((subject) => {
+        const subjectKeys = new Set([normKey(subject.key), normKey(subject.title)]);
+        const chapterOf = new Map();
+        (subject.chapters || []).forEach((ch) => (ch.topics || []).forEach((t) => {
+          if (!chapterOf.has(normKey(t.title))) chapterOf.set(normKey(t.title), ch.title || '');
+        }));
+        const seen = new Set();
+        (subject.topics || []).forEach((topic) => {
+          const questions = Array.isArray(topic.tryoutSections) ? topic.tryoutSections.filter((q) => q && typeof q === 'object') : [];
+          const topicKey = normKey(topic.title);
+          if (!questions.length || seen.has(topicKey)) return;
+          seen.add(topicKey);
+          // results are newest first
+          const mine = results.filter((r) => subjectKeys.has(normKey(r.subjectName)) && normKey(r.topicTitle) === topicKey);
+          const latest = mine[0] || null;
+          const score = latest && typeof latest.autoScore === 'number' ? latest.autoScore : null;
+          reminders.push({
+            id: `tryout-${normKey(subject.key || subject.title)}-${topicKey}`,
+            kind: 'Tryout',
+            subject: subject.title || subject.key || '',
+            chapter: chapterOf.get(topicKey) || '',
+            topic: topic.title,
+            title: topic.title,
+            status: mine.length ? 'attempted' : 'not_started',
+            progress: score ?? 0,
+            attempts: mine.length,
+            questionCount: questions.length,
+            detail: mine.length
+              ? `Your score ${score ?? '—'}${score !== null ? '%' : ''} · ${mine.length} attempt${mine.length === 1 ? '' : 's'}`
+              : `Not practised yet · ${questions.length} question${questions.length === 1 ? '' : 's'}`,
+            path: tryoutPath(subject.key || subject.title, topic.title),
+          });
+        });
       });
-      setSmartLearningReminders([
-        ...papers.map((paper) => ({ id: `paper-${paper._id}`, kind: 'Practice paper', title: paper.title, path: '/student/smart-learning-courses' })),
-        ...assignments.map((assignment) => ({ id: `worksheet-${assignment._id}`, kind: 'Worksheet', title: assignment.title, path: '/student/smart-learning-courses' })),
-      ]);
+      reminders.sort((x, y) => (x.status === y.status ? x.progress - y.progress : x.status === 'not_started' ? -1 : 1));
+      setSmartLearningReminders(reminders);
     } catch {
       // keep existing reminders on transient network errors
     }

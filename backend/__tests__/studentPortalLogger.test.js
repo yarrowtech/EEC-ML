@@ -109,6 +109,8 @@ jest.mock('../middleware/adminAuth', () => (req, res, next) => {
 jest.mock('../middleware/rateLimit', () => () => (req, res, next) => next());
 
 jest.mock('../models/StudentUser', () => mockStudentUser);
+jest.mock('../models/AcademicYear', () => ({ findOne: jest.fn() }));
+jest.mock('../models/Holiday', () => ({ find: jest.fn() }));
 jest.mock('../models/ParentUser', () => mockParentUser);
 jest.mock('../models/Class', () => mockClassModel);
 jest.mock('../models/Timetable', () => mockTimetable);
@@ -121,6 +123,8 @@ jest.mock('../models/TeacherAllocation', () => mockTeacherAllocation);
 jest.mock('../models/Section', () => mockSection);
 jest.mock('../models/SupportRequest', () => mockSupportRequest);
 jest.mock('../models/StudentObservation', () => mockStudentObservation);
+const mockStudentHealthLog = { find: jest.fn() };
+jest.mock('../models/StudentHealthLog', () => mockStudentHealthLog);
 jest.mock('../models/Wellbeing', () => mockWellbeing);
 jest.mock('../models/MasteryScore', () => mockMasteryScore);
 jest.mock('../models/PracticeAttempt', () => mockPracticeAttempt);
@@ -193,6 +197,31 @@ const getRouteHandler = (router, method, path) => {
 };
 
 describe('student portal logger coverage', () => {
+  test('attendance uses the promoted class session and excludes earlier session records', async () => {
+    const AcademicYear = require('../models/AcademicYear');
+    const Holiday = require('../models/Holiday');
+    AcademicYear.findOne.mockImplementation(({ name }) => makeQuery(name?.test('2025-2026') ? {
+      name: '2025-2026', startDate: new Date(2025, 3, 1), endDate: new Date(2026, 2, 31),
+    } : null));
+    Holiday.find.mockReturnValue(makeQuery([]));
+    mockStudentUser.findById.mockReturnValue(makeQuery({
+      _id: 'student-1', grade: '6', academicYear: '2025-26',
+      attendance: [
+        { date: new Date(2025, 2, 31), status: 'absent' },
+        { date: new Date(2025, 3, 1), status: 'present' },
+        { date: new Date(2026, 3, 1), status: 'absent' },
+      ],
+    }));
+
+    const response = await request(app).get('/student-route/attendance');
+    expect(response.status).toBe(200);
+    expect(response.body.session).toEqual({
+      name: '2025-2026', className: '6', startDate: '2025-04-01', endDate: '2026-03-31',
+    });
+    expect(response.body.attendance.map(({ dateKey }) => dateKey)).toEqual(['2025-04-01']);
+    expect(response.body.summary).toMatchObject({ presentDays: 1, absentDays: 0 });
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     process.env.JWT_SECRET = 'test-secret';
@@ -211,6 +240,7 @@ describe('student portal logger coverage', () => {
     mockSection.findOne.mockReturnValue(makeQuery(null));
     mockSupportRequest.find.mockReturnValue(makeQuery([]));
     mockStudentObservation.find.mockReturnValue(makeQuery([]));
+    mockStudentHealthLog.find.mockReturnValue(makeQuery([]));
     mockWellbeing.findOne.mockReturnValue(makeQuery(null));
     mockMasteryScore.find.mockReturnValue(makeQuery([]));
     mockPracticeAttempt.countDocuments.mockReturnValue(makeQuery(0));
@@ -487,7 +517,13 @@ describe('student portal logger coverage', () => {
     });
   });
 
-  test('returns the student health profile and only shared teacher observations', async () => {
+  test('health records reference the registered teacher model', () => {
+    const healthLog = jest.requireActual('../models/StudentHealthLog');
+    const teacher = jest.requireActual('../models/TeacherUser');
+    expect(healthLog.schema.path('teacherId').options.ref).toBe(teacher.modelName);
+  });
+
+  test('returns the signed-in student’s health records, profile, and shared observations', async () => {
     mockStudentUser.findOne.mockReturnValue(makeQuery({
       _id: 'student-1',
       name: 'Ada',
@@ -504,10 +540,36 @@ describe('student portal logger coverage', () => {
       healthObservations: { energy: 'Good' },
     }]));
 
-    const response = await request(app).get('/student-route/health');
+    const healthRecordsQuery = makeQuery([{
+      _id: 'health-log-1',
+      date: '2026-08-21',
+      teacherId: { name: 'Teacher Two' },
+      overallStatus: 'moderate',
+      issueToday: 'yes',
+      issueTag: 'headache',
+      mood: 0,
+      behavior: null,
+      notes: 'Reported a headache.',
+    }]);
+    mockStudentHealthLog.find.mockReturnValue(healthRecordsQuery);
+
+    const response = await request(app).get('/student-route/health').query({ studentId: 'another-student' });
 
     expect(response.status).toBe(200);
     expect(response.body.profile).toEqual(expect.objectContaining({ bloodGroup: 'O+', allergies: 'Peanuts' }));
+    expect(response.body.healthRecords).toEqual([{
+      id: 'health-log-1',
+      date: '2026-08-21',
+      teacherName: 'Teacher Two',
+      overallStatus: 'moderate',
+      issueToday: 'yes',
+      issueTag: 'headache',
+      mood: 0,
+      behavior: null,
+      notes: 'Reported a headache.',
+    }]);
+    expect(mockStudentHealthLog.find).toHaveBeenCalledWith({ studentId: 'student-1', schoolId: 'school-1' });
+    expect(healthRecordsQuery.sort).toHaveBeenCalledWith({ date: -1 });
     expect(response.body.observations).toEqual([
       expect.objectContaining({ teacherName: 'Teacher One', healthObservations: { energy: 'Good' } }),
     ]);

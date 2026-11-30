@@ -156,7 +156,16 @@ const formatDateTimeChip = (value) => {
 };
 
 
-const EMPTY_GROUP = { title: '', term: 'Term 1', classId: '', sectionId: '', status: 'Scheduled', startDate: '', endDate: '' };
+const EMPTY_GROUP = { title: '', term: 'Term 1', classId: '', sectionId: '', status: 'Scheduled', startDate: '', endDate: '', examMode: 'formal' };
+
+// Exam kind: formal exams use rooms, seating & admit cards; class tests/quizzes
+// are taken in the class's own room with none of that.
+const EXAM_MODE_OPTIONS = [
+  { value: 'formal', title: 'Formal exam', text: 'Term / half-yearly / final exams. Rooms, seating plan and admit cards.' },
+  { value: 'class_test', title: 'Class test / Quiz', text: 'Short test in the class’s own room. No room allocation, no admit card.' },
+];
+const CLASS_TEST_TERMS = new Set(['Class Test', 'Unit Test', 'Monthly Test']);
+const examModeLabel = (mode) => (mode === 'class_test' ? 'Class test / Quiz' : 'Formal exam');
 const EMPTY_SUBJECT = { subjectId: '', marks: '100', date: '', time: '', duration: '', buildingId: '', floorId: '', roomId: '', venue: '', primaryInstructor: '', secondaryInstructor: '', status: 'Scheduled' };
 
 const inp = 'w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-800 focus:border-indigo-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 transition placeholder:text-slate-400';
@@ -431,15 +440,6 @@ const formatDateChip = (value) => {
   return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 };
 
-const isWeekend = (d) => d.getDay() === 0 || d.getDay() === 6;
-
-const nextWeekday = (d) => {
-  const next = new Date(d);
-  next.setDate(next.getDate() + 1);
-  while (isWeekend(next)) next.setDate(next.getDate() + 1);
-  return next;
-};
-
 const toIsoDate = (d) => d.toISOString().slice(0, 10);
 
 const CLASS_AVATAR_PALETTE = [
@@ -591,7 +591,8 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
   const [subjectForm, setSubjectForm] = useState(EMPTY_SUBJECT);
 
   /* ── create-exam wizard ── */
-  const EMPTY_WIZARD_DETAILS = { title: '', term: 'Term 1', yearId: '', status: 'Scheduled', startDate: '', endDate: '' };
+  const EMPTY_WIZARD_DETAILS = { title: '', term: 'Term 1', yearId: '', status: 'Scheduled', startDate: '', endDate: '', skipSaturdays: false, blockedDates: [], examMode: 'formal' };
+  const [blockedDateDraft, setBlockedDateDraft] = useState('');
   const [showWizard, setShowWizard] = useState(false);
   // Lock the page's own scrollbar while the Create Exam wizard is open — it's
   // a bespoke fixed overlay (not the shared Modal component), so it needs the
@@ -642,19 +643,27 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
   const [draftState, setDraftState] = useState('idle'); // idle | pending | saving | saved | error
   const [autoSavedAt, setAutoSavedAt] = useState(null);
   const draftAutoTimer = useRef(null);
+  // Set once the wizard's exam is actually created; cleared when the wizard reopens.
+  const wizardSubmittedRef = useRef(false);
+  useEffect(() => { if (showWizard) wizardSubmittedRef.current = false; }, [showWizard]);
   const draftLastSnapshot = useRef('');
 
   /* ── load ── */
+  const groupsReqSeq = useRef(0);
   const loadGroups = async () => {
     // No forced loading flip here — if we already have cached groups to show
     // (initial state above), this just silently refreshes them in the
     // background; `loading` only ever starts true when there was nothing
     // cached to render yet.
+    // Only the newest request may update the list — an older, slower response
+    // (started before a create/publish) must not overwrite fresher data.
+    const reqId = ++groupsReqSeq.current;
     try {
-      const res = await fetch(`${API_BASE}/api/exam/groups`, { headers: authH() });
+      const res = await fetch(`${API_BASE}/api/exam/groups`, { headers: authH(), cache: 'no-store' });
       const data = await res.json().catch(() => []);
       if (!res.ok) throw new Error(data?.error || 'Failed');
       const list = Array.isArray(data) ? data : [];
+      if (reqId !== groupsReqSeq.current) return list;
       setGroups(list);
       writeExamCache(examCacheKey('groups'), list);
       return list;
@@ -873,6 +882,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
           key,
           title: g.title,
           term: g.term,
+          examMode: g.examMode || 'formal',
           status: g.status,
           startDate: g.startDate,
           endDate: g.endDate,
@@ -3575,7 +3585,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
     const classId = g.classId?._id || g.classId || '';
     const classItem = classes.find((item) => String(item._id) === String(classId));
     setGroupYearId(String(classItem?.academicYearId || ''));
-    setGroupForm({ title: g.title || '', term: g.term || 'Term 1', classId, sectionId: g.sectionId?._id || g.sectionId || '', status: g.status || 'Scheduled', startDate: g.startDate || '', endDate: g.endDate || '' });
+    setGroupForm({ title: g.title || '', term: g.term || 'Term 1', classId, sectionId: g.sectionId?._id || g.sectionId || '', status: g.status || 'Scheduled', startDate: g.startDate || '', endDate: g.endDate || '', examMode: g.examMode || 'formal' });
     setShowGroupModal(true);
   };
 
@@ -3712,6 +3722,11 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data?.error || 'Failed to publish routine');
+    // Reflect it immediately; the follow-up loadGroups() then syncs the rest.
+    const publishedAt = data?.group?.publishedAt || new Date().toISOString();
+    setGroups((prev) => prev.map((g) => (String(g._id) === String(group._id)
+      ? { ...g, status: 'Published', publishedAt, attachment: data?.group?.attachment ?? attachment ?? g.attachment }
+      : g)));
   };
 
   const handlePublishRoutine = async (group) => {
@@ -3976,6 +3991,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
 
   const persistExamDraft = async ({ silent = false } = {}) => {
     if (draftState === 'saving') return;
+    if (wizardSubmittedRef.current) return; // exam already created — never re-save it as a draft
     setDraftState('saving');
     try {
       const payload = {
@@ -3987,6 +4003,16 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
       const res = await fetch(EXAM_DRAFTS_API, { method: 'POST', headers: draftAuthHeaders(), body: JSON.stringify(payload) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Could not save draft');
+      // An autosave that was already in flight when the exam got submitted
+      // would otherwise leave a fresh draft behind — drop it right away.
+      if (wizardSubmittedRef.current) {
+        if (data?.data?._id) {
+          fetch(`${EXAM_DRAFTS_API}/${data.data._id}`, { method: 'DELETE', headers: draftAuthHeaders() }).catch(() => {});
+          setExamDrafts((prev) => prev.filter((d) => d._id !== data.data._id));
+        }
+        setDraftState('idle');
+        return;
+      }
       if (data?.data?._id) setActiveDraftId(data.data._id);
       if (data?.data) {
         setExamDrafts((prev) => [data.data, ...prev.filter((d) => d._id !== data.data._id)]);
@@ -4189,6 +4215,17 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
         .filter(Boolean)
         .some((name) => isTeacherBusyElsewhere(name, nextRow.date, nextRow.time, nextRow.duration, key, nextRow.roomId));
 
+      // The same class/section can't sit two subjects at overlapping times.
+      const classClash = Object.entries(wizardSchedule).some(([otherKey, s]) => {
+        if (otherKey === key || !s?.date || !s.time || !s.duration) return false;
+        const other = parseScheduleKey(otherKey);
+        return other.classId === classId && other.sectionId === sectionId
+          && hasOverlap(nextRow.date, nextRow.time, nextRow.duration, s);
+      });
+      if (classClash) {
+        toast.error('This class already has another subject at this date & time — change rejected.');
+        return;
+      }
       if (roomClash && teacherClash) {
         toast.error('Both the room and the teacher are already booked at this date & time — change rejected.');
         return;
@@ -4321,7 +4358,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
       if (e.secondaryInstructor) teacherNamesUsed.add(e.secondaryInstructor);
     });
 
-    const routineFullyConfigured = allScheduleEntries.length > 0 && allScheduleEntries.every((e) => e.date && e.time && e.roomId);
+    const routineFullyConfigured = allScheduleEntries.length > 0 && allScheduleEntries.every((e) => e.date && e.time && (e.roomId || wizardDetails.examMode === 'class_test'));
 
     return {
       totalClasses, totalSections, totalStudents, totalSubjectEntries, classesMissingSubjects,
@@ -4329,7 +4366,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
       buildingsUsedNames, floorsUsedNames, roomsUsedLabels,
       teacherNamesUsed: Array.from(teacherNamesUsed), routineFullyConfigured,
     };
-  }, [wizardSelectedClasses, wizardSelections, wizardClassSubjects, wizardSchedule, students, buildings, floors, rooms, wizardDetails.startDate, wizardDetails.endDate]);
+  }, [wizardSelectedClasses, wizardSelections, wizardClassSubjects, wizardSchedule, students, buildings, floors, rooms, wizardDetails.startDate, wizardDetails.endDate, wizardDetails.examMode]);
 
   const addRoutineSubject = (classId, subjectId) => {
     if (!subjectId) return;
@@ -4426,6 +4463,47 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
 
     setAutoScheduling(true);
     try {
+      // ── Days no exam may be placed on ──────────────────────────────────────
+      // Sundays always; Saturdays when "Skip Saturdays" is on; every school
+      // holiday (Holiday List, multi-day ranges expanded); plus any extra dates
+      // the admin blocked for this routine (events, sports day, …).
+      const holidayDates = new Map(); // iso -> holiday name
+      try {
+        const hRes = await fetch(`${API_BASE}/api/holidays/admin`, { headers: authH() });
+        const hData = await hRes.json().catch(() => []);
+        const list = Array.isArray(hData) ? hData : (hData?.holidays || hData?.items || []);
+        list.forEach((h) => {
+          const from = new Date(h.startDate || h.date);
+          const to = new Date(h.endDate || h.startDate || h.date);
+          if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return;
+          for (let d = new Date(from); d <= to && holidayDates.size < 2000; d.setDate(d.getDate() + 1)) {
+            holidayDates.set(toIsoDate(d), h.name || 'Holiday');
+          }
+        });
+      } catch {
+        /* no holiday list → only weekends / extra dates are skipped */
+      }
+      const extraBlocked = new Set((wizardDetails.blockedDates || []).map((d) => String(d).slice(0, 10)));
+      const skippedDays = new Map(); // iso -> reason (for the summary)
+      const isBlockedDay = (d) => {
+        const iso = toIsoDate(d);
+        const wd = d.getUTCDay();
+        let reason = '';
+        if (wd === 0) reason = 'Sunday';
+        else if (wd === 6 && wizardDetails.skipSaturdays) reason = 'Saturday';
+        else if (holidayDates.has(iso)) reason = holidayDates.get(iso);
+        else if (extraBlocked.has(iso)) reason = 'Blocked date';
+        if (reason && reason !== 'Sunday' && reason !== 'Saturday') skippedDays.set(iso, reason);
+        return Boolean(reason);
+      };
+      const nextOpenDay = (d, includeSelf = false) => {
+        const next = new Date(d);
+        if (!includeSelf) next.setUTCDate(next.getUTCDate() + 1);
+        let hops = 0;
+        while (isBlockedDay(next) && hops < 400) { next.setUTCDate(next.getUTCDate() + 1); hops += 1; }
+        return next;
+      };
+
       const roomBookings = [];
       const teacherBookings = [];
       allExamsForConflict.forEach((ex) => {
@@ -4496,7 +4574,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
       }
 
       const startDate = wizardDetails.startDate ? new Date(wizardDetails.startDate) : new Date();
-      const initialCursor = isWeekend(startDate) ? nextWeekday(startDate) : new Date(startDate);
+      const initialCursor = nextOpenDay(startDate, true);
       // Hard boundary — Auto-Schedule must never place an exam after the
       // routine's own End Date, even if rooms/teachers are still available.
       const endDateLimit = new Date(wizardDetails.endDate);
@@ -4505,6 +4583,31 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
       // forward by 1 + that subject's configured gap once it sits its paper.
       const earliestDay = new Map();
       wizardSelections.forEach((sel) => earliestDay.set(selKey(sel), new Date(initialCursor)));
+
+      // A class/section sits at most ONE paper per day. Days a class already
+      // has an exam — subjects dated earlier in this wizard (manually or by a
+      // previous Auto-Schedule run) or exams already saved for that class —
+      // are off-limits, otherwise two subjects land on the same date & time.
+      const classBusyDays = new Map(); // selKey -> Set(dateStr)
+      const markClassBusy = (key, dateStr) => {
+        if (!classBusyDays.has(key)) classBusyDays.set(key, new Set());
+        classBusyDays.get(key).add(dateStr);
+      };
+      Object.entries(wizardSchedule).forEach(([rowKey, s]) => {
+        if (!s?.date) return;
+        const { classId, sectionId } = parseScheduleKey(rowKey);
+        markClassBusy(`${classId}__${sectionId}`, String(s.date).slice(0, 10));
+      });
+      allExamsForConflict.forEach((ex) => {
+        if (!ex?.date) return;
+        const cid = String(ex.classId?._id || ex.classId || '');
+        const sid = String(ex.sectionId?._id || ex.sectionId || '');
+        const subId = String(ex.subjectId?._id || ex.subjectId || '');
+        // The wizard's own row for this subject wins (it may be being re-dated).
+        if (subId && wizardSchedule[wizardScheduleKey(cid, sid, subId)]) return;
+        if (cid && sid) markClassBusy(`${cid}__${sid}`, String(ex.date).slice(0, 10));
+      });
+      const isClassBusy = (key, dateStr) => Boolean(classBusyDays.get(key)?.has(dateStr));
 
       let filled = 0;
       let unresolvedTeachers = 0;
@@ -4524,6 +4627,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
           const queue = queues.get(key);
           if (!queue.length) return;
           if (day < earliestDay.get(key)) return; // still resting after a previous subject's gap
+          if (isClassBusy(key, dateStr)) return; // this class already has a paper today
           candidates.push({ sel, key, ...queue[0], headcount: headcountFor(sel) });
         });
 
@@ -4630,11 +4734,11 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
             filled += 1;
 
             queues.get(cand.key).shift();
+            markClassBusy(cand.key, dateStr);
             const gapDays = Number(subjectGapDays[cand.subjectId]) || 0;
             const nextEarliest = new Date(day);
-            nextEarliest.setDate(nextEarliest.getDate() + 1 + gapDays);
-            while (isWeekend(nextEarliest)) nextEarliest.setDate(nextEarliest.getDate() + 1);
-            earliestDay.set(cand.key, nextEarliest);
+            nextEarliest.setUTCDate(nextEarliest.getUTCDate() + 1 + gapDays);
+            earliestDay.set(cand.key, nextOpenDay(nextEarliest, true));
 
             const roomKey = String(chosenRoom._id);
             if (!roomSeating.has(roomKey)) {
@@ -4661,7 +4765,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
           seatingRooms.push(...roomSeating.values());
         }
 
-        day = nextWeekday(new Date(day.getTime() + 86400000));
+        day = nextOpenDay(day);
       }
 
       // Anything left in a queue after the loop stopped either ran out of
@@ -4688,6 +4792,12 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
         } else if (unresolvedRooms) {
           lines.push(`<li class="text-rose-600"><strong>${unresolvedRooms}</strong> row${unresolvedRooms !== 1 ? 's' : ''} couldn't find room capacity — add more rooms with a seating capacity set, or assign one manually.</li>`);
         }
+        if (skippedDays.size) {
+          const shown = [...skippedDays.entries()].sort(([a], [b]) => a.localeCompare(b))
+            .map(([iso, why]) => `${formatDateChip(iso)} (${why})`);
+          lines.push(`<li>Skipped <strong>${skippedDays.size}</strong> holiday/blocked day${skippedDays.size !== 1 ? 's' : ''}: ${shown.slice(0, 8).join(', ')}${shown.length > 8 ? '…' : ''}.</li>`);
+        }
+        lines.push(`<li>No exams on Sundays${wizardDetails.skipSaturdays ? ' or Saturdays' : ''}; rooms already booked at the same time were not reused.</li>`);
         if (unresolvedTeachers) lines.push(`<li class="text-rose-600"><strong>${unresolvedTeachers}</strong> row${unresolvedTeachers !== 1 ? 's' : ''} couldn't find a free teacher — assign one manually.</li>`);
         if (unresolvedAssociates) lines.push(`<li class="text-rose-600"><strong>${unresolvedAssociates}</strong> row${unresolvedAssociates !== 1 ? 's' : ''} couldn't find a free associated teacher — assign one manually.</li>`);
         await Swal.fire({
@@ -4754,6 +4864,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
             body: JSON.stringify({
               title: wizardDetails.title.trim(),
               term: wizardDetails.term,
+              examMode: wizardDetails.examMode || 'formal',
               classId: sel.classId,
               sectionId: sel.sectionId,
               status: wizardDetails.status,
@@ -4771,7 +4882,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
 
       // Persist the seating plan Auto-Schedule built (if any) — fire-and-forget,
       // it's independent of subject creation and shouldn't slow the modal down.
-      if (wizardSeatingRooms.length) {
+      if (wizardSeatingRooms.length && wizardDetails.examMode !== 'class_test') {
         const seatingGroupIds = groupResults.map((g) => g.groupId).filter(Boolean);
         fetch(`${API_BASE}/api/exam/seating-plans`, {
           method: 'POST',
@@ -4809,7 +4920,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
                 date: schedule.date,
                 time: schedule.time,
                 duration: schedule.duration === '' ? undefined : Number(schedule.duration),
-                roomId: schedule.roomId || undefined,
+                roomId: wizardDetails.examMode === 'class_test' ? undefined : (schedule.roomId || undefined),
                 status: schedule.status || 'Scheduled',
                 instructor,
               }),
@@ -4830,11 +4941,13 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
 
       // Close the modal the instant creation is done — draft cleanup and the
       // background list refresh must never hold the modal open.
+      wizardSubmittedRef.current = true;
       setShowWizard(false);
       if (draftAutoTimer.current) clearTimeout(draftAutoTimer.current);
       draftLastSnapshot.current = '';
       if (activeDraftId) deleteExamDraft(activeDraftId).catch(() => { });
-      loadGroups();
+      await loadGroups();
+      setTimeout(() => { loadExamDrafts(); }, 1500);
 
       if (failed.length) {
         toast.error(`${failed.length} subject${failed.length !== 1 ? 's' : ''} failed to add: ${failed[0].reason?.message || 'Unknown error'}`);
@@ -5096,6 +5209,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
                       <div className="flex items-center gap-2 flex-wrap">
                         <h2 className="text-lg font-bold text-slate-900">{selectedBatch.title}</h2>
                         <StatusPill status={displayStatusFor(selectedBatch)} />
+                        {selectedBatch.examMode === 'class_test' && <span className="rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-semibold text-sky-700">Class test / Quiz</span>}
                       </div>
                       <p className="text-xs text-slate-400 mt-0.5">{selectedBatch.term} Examination for Classes {selectedBatch.classRangeLabel}</p>
                     </div>
@@ -5593,6 +5707,11 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
                 {TERM_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
               </select>
             </Field>
+            <Field label="Exam Kind">
+              <select value={groupForm.examMode || 'formal'} onChange={e => setGroupForm(p => ({ ...p, examMode: e.target.value }))} className={inp}>
+                {EXAM_MODE_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.title}</option>)}
+              </select>
+            </Field>
             <Field label="Status">
               {/* Once published, the routine table/PDF itself is only ever
                   changed via Republish — but the exam still needs to move to
@@ -5800,12 +5919,31 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
 
               {wizardStep === 1 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="sm:col-span-2">
+                    <p className="mb-2 text-sm font-semibold text-slate-800">Exam kind</p>
+                    <div role="radiogroup" aria-label="Exam kind" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      {EXAM_MODE_OPTIONS.map((o) => {
+                        const active = (wizardDetails.examMode || 'formal') === o.value;
+                        return (
+                          <button key={o.value} type="button" role="radio" aria-checked={active}
+                            onClick={() => setWizardDetails((p) => ({ ...p, examMode: o.value }))}
+                            className={`rounded-2xl border-2 p-3.5 text-left transition-colors ${active ? 'border-indigo-600 bg-indigo-50' : 'border-slate-200 hover:border-indigo-300'}`}>
+                            <span className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                              <span className={`flex h-4 w-4 items-center justify-center rounded-full border-2 ${active ? 'border-indigo-600' : 'border-slate-300'}`}>{active && <span className="h-2 w-2 rounded-full bg-indigo-600" />}</span>
+                              {o.title}
+                            </span>
+                            <span className="mt-1 block text-xs text-slate-500">{o.text}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <WizardField label="Exam Title" required>
                     <input value={wizardDetails.title} onChange={e => setWizardDetails(p => ({ ...p, title: e.target.value }))}
                       className={inp} placeholder="e.g. Summative Assessment – Term 1" />
                   </WizardField>
                   <WizardField label="Exam Type / Term" required>
-                    <WizardSelect value={wizardDetails.term} onChange={e => setWizardDetails(p => ({ ...p, term: e.target.value }))}>
+                    <WizardSelect value={wizardDetails.term} onChange={e => { const term = e.target.value; setWizardDetails(p => ({ ...p, term, examMode: CLASS_TEST_TERMS.has(term) ? 'class_test' : 'formal' })); }}>
                       {TERM_OPTIONS.map(t => <option key={t} value={t}>{t}</option>)}
                     </WizardSelect>
                   </WizardField>
@@ -5826,6 +5964,45 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
                   <WizardField label="End Date" required>
                     <WizardDateInput value={wizardDetails.endDate} onChange={e => setWizardDetails(p => ({ ...p, endDate: e.target.value }))} />
                   </WizardField>
+                  <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50/60 p-3.5">
+                    <p className="text-sm font-semibold text-slate-800">Days without exams</p>
+                    <p className="mt-0.5 text-xs text-slate-500">Auto-Schedule always skips Sundays and every date in the Holiday List.</p>
+                    <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+                      <input type="checkbox" className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+                        checked={Boolean(wizardDetails.skipSaturdays)}
+                        onChange={e => setWizardDetails(p => ({ ...p, skipSaturdays: e.target.checked }))} />
+                      Also skip Saturdays
+                    </label>
+                    <div className="mt-3">
+                      <p className="mb-1.5 text-xs font-medium text-slate-600">Extra blocked dates (events, sports day…)</p>
+                      <div className="flex gap-2">
+                        <div className="flex-1">
+                          <WizardDateInput value={blockedDateDraft} onChange={e => setBlockedDateDraft(e.target.value)} />
+                        </div>
+                        <button type="button" disabled={!blockedDateDraft}
+                          onClick={() => {
+                            setWizardDetails(p => ({ ...p, blockedDates: [...new Set([...(p.blockedDates || []), blockedDateDraft])].sort() }));
+                            setBlockedDateDraft('');
+                          }}
+                          className="rounded-xl bg-indigo-600 px-3 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50">
+                          Add
+                        </button>
+                      </div>
+                      {(wizardDetails.blockedDates || []).length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {wizardDetails.blockedDates.map((d) => (
+                            <span key={d} className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-xs font-medium text-slate-700 ring-1 ring-slate-200">
+                              {formatDateChip(d)}
+                              <button type="button" aria-label={`Remove ${d}`} className="text-slate-400 hover:text-rose-500"
+                                onClick={() => setWizardDetails(p => ({ ...p, blockedDates: (p.blockedDates || []).filter((x) => x !== d) }))}>
+                                <X size={12} />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -6245,6 +6422,9 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
                                                   );
                                                 })()}
                                               </td>
+                                              {wizardDetails.examMode === 'class_test' ? (
+                                              <td className="px-2 py-1.5 text-xs font-medium text-slate-500">Own classroom</td>
+                                              ) : (
                                               <td className="px-2 py-1.5 space-y-1">
                                                 <WizardSelect dense value={schedule.buildingId} onChange={(e) => setWizardScheduleField(sel.classId, sel.sectionId, subjectId, { buildingId: e.target.value, floorId: '', roomId: '' })}>
                                                   <option value="">Building —</option>
@@ -6261,6 +6441,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
                                                   </WizardSelect>
                                                 </div>
                                               </td>
+                                              )}
                                               <td className="px-2 py-1.5 space-y-1">
                                                 <WizardSelect dense value={schedule.primaryInstructor} onChange={(e) => setWizardScheduleField(sel.classId, sel.sectionId, subjectId, { primaryInstructor: e.target.value })}>
                                                   <option value="">Teacher —</option>
@@ -6369,6 +6550,7 @@ const ExaminationManagement = ({ setShowAdminHeader }) => {
                       <ReviewCard icon={Edit2} iconColor="bg-indigo-600" title="1. Exam Details" onEdit={() => setWizardStep(1)}>
                         <ReviewRow label="Exam Title" value={wizardDetails.title || '—'} />
                         <ReviewRow label="Exam Type / Term" value={wizardDetails.term} />
+                        <ReviewRow label="Exam Kind" value={examModeLabel(wizardDetails.examMode)} />
                         <ReviewRow label="Academic Year" value={`${selectedYear?.name || '—'}${selectedYear?.isActive ? ' (Active)' : ''}`} />
                         <ReviewRow label="Status" value={
                           <span className={`inline-flex px-2.5 py-0.5 rounded-full text-xs font-semibold ${STATUS_COLORS[wizardDetails.status] || 'bg-slate-100 text-slate-600'}`}>{wizardDetails.status}</span>

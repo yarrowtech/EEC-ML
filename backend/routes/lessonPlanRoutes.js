@@ -28,6 +28,8 @@ const Assignment = require('../models/Assignment');
 const Notification = require('../models/Notification');
 const { logStudentPortalEvent, logStudentPortalError } = require('../utils/studentPortalLogger');
 const TryoutResult = require('../models/TryoutResult');
+const LabResult = require('../models/LabResult');
+const { studentSyllabusCache, smartLearningMapCache, invalidateSmartLearningMapOnContentWrite } = require('../utils/responseCache');
 const { getAttachmentDownloadUrl, signAttachmentUrls, parseS3Uri } = require('../utils/s3Storage');
 const { buildCloudinaryAttachmentUrl } = require('../utils/cloudinaryUpload');
 const { queueVectorDeletion } = require('../services/vectorDeletionService');
@@ -36,6 +38,20 @@ const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
 const SUPPORTED_VECTOR_EXTENSIONS = new Set(['pdf', 'docx', 'pptx']);
 
 const normalizeString = (value) => String(value || '').trim();
+const DOMPurify = require('isomorphic-dompurify');
+// Teacher rich text → safe HTML (formatting + images only; no scripts/handlers).
+const RICH_TEXT_TAGS = ['p', 'br', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'sub', 'sup', 'mark', 'span', 'div',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'hr',
+  'a', 'img', 'figure', 'figcaption', 'table', 'thead', 'tbody', 'tr', 'th', 'td'];
+const sanitizeRichText = (value) => {
+  const html = String(value || '').trim();
+  if (!html) return '';
+  return DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: RICH_TEXT_TAGS,
+    ALLOWED_ATTR: ['href', 'target', 'rel', 'src', 'alt', 'title', 'width', 'height', 'style', 'colspan', 'rowspan'],
+    ALLOWED_URI_REGEXP: /^(?:https?:|data:image\/(?:png|jpe?g|gif|webp);base64,|\/)/i,
+  }).slice(0, 500000);
+};
 const normalizeLower = (value) => String(value || '').trim().toLowerCase();
 const escapeRegex = (value) => String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // StudentUser.grade is usually a bare number ("5") while Class.name / the
@@ -149,6 +165,7 @@ const resolveSmartLearningLinks = async (subjects) => {
   (subjects || []).forEach((subject) => {
     (subject.chapters || []).forEach((chapter) => {
       (chapter.uploads || []).forEach(resolveSingle);
+      (chapter.currentAttachments || []).forEach(resolveSingle);
       (chapter.topics || []).forEach((topic) => {
         (topic.subtopics || []).forEach((subtopic) => {
           (subtopic.worksheetUploads || []).forEach(resolveSingle);
@@ -336,28 +353,48 @@ const buildSourceMaterialPayloads = ({ plan, chapter, topic, subTopic, chapterIn
   };
 };
 
+// Publishing / re-publishing / editing a chapter runs this every time — students
+// must get ONE "new content" notice per sub-topic, not one per save. The
+// dedupeKey (unique) identifies the sub-topic; older notices from before the key
+// existed are matched by their text and class so they don't get a twin either.
 const createPublishedStudentNotification = async ({ schoolId, campusId, plan, chapterTitle, topicTitle, subTopicTitle }) => {
   const messageParts = [plan.subject || 'Subject', chapterTitle, topicTitle, subTopicTitle].filter(Boolean);
-  await Notification.create({
+  const title = 'New Smart Teaching content published';
+  const message = `${messageParts.join(' • ')} is now available in Smart Learning.`;
+  const dedupeKey = ['smart-teaching', String(schoolId), String(plan._id), ...[chapterTitle, topicTitle, subTopicTitle].map((v) => normalizeLower(v))].join(':');
+  const existing = await Notification.findOne({
     schoolId,
-    campusId: campusId || null,
-    title: 'New Smart Teaching content published',
-    message: `${messageParts.join(' • ')} is now available in Smart Learning.`,
-    audience: 'Student',
-    classId: plan.classId,
-    sectionId: plan.sectionId,
-    subjectId: plan.subjectId,
-    createdByType: 'teacher',
-    createdByTeacherId: plan.teacherId,
-    createdByName: plan.teacherName || '',
-    className: plan.className || '',
-    sectionName: plan.sectionName || '',
-    subjectName: plan.subject || '',
-    type: 'class_note',
-    typeLabel: 'Smart Learning content',
-    priority: 'medium',
-    category: 'academic',
-  });
+    $or: [
+      { dedupeKey },
+      { dedupeKey: { $exists: false }, title, message, classId: plan.classId, sectionId: plan.sectionId },
+    ],
+  }).select('_id').lean();
+  if (existing) return;
+  try {
+    await Notification.create({
+      dedupeKey,
+      schoolId,
+      campusId: campusId || null,
+      title,
+      message,
+      audience: 'Student',
+      classId: plan.classId,
+      sectionId: plan.sectionId,
+      subjectId: plan.subjectId,
+      createdByType: 'teacher',
+      createdByTeacherId: plan.teacherId,
+      createdByName: plan.teacherName || '',
+      className: plan.className || '',
+      sectionName: plan.sectionName || '',
+      subjectName: plan.subject || '',
+      type: 'class_note',
+      typeLabel: 'Smart Learning content',
+      priority: 'medium',
+      category: 'academic',
+    });
+  } catch (err) {
+    if (err?.code !== 11000) throw err; // a parallel publish already created it
+  }
 };
 
 const publishSmartLearningArtifacts = async ({ schoolId, campusId, plan, chapter, topic, subTopic, chapterIndex, topicIndex, subTopicIndex, publishAssignment = true, publishPracticePaper = true }) => {
@@ -800,6 +837,9 @@ const sanitizePlannerContent = (value) => {
       return {
         id: normalizeString(chapter?.id) || `chapter-${chapterIndex + 1}`,
         title: normalizeString(chapter?.title),
+        // Textbook chapter this lesson belongs to (e.g. Chapter 1 — "Computer Basics").
+        unitNumber: Number.isFinite(Number(chapter?.unitNumber)) && Number(chapter?.unitNumber) > 0 ? Math.floor(Number(chapter.unitNumber)) : null,
+        unitTitle: normalizeString(chapter?.unitTitle).slice(0, 120),
         topics: topics.map((topic, topicIndex) => {
           const subTopics = Array.isArray(topic?.subTopics) ? topic.subTopics : [];
           return {
@@ -814,6 +854,8 @@ const sanitizePlannerContent = (value) => {
               worksheets: normalizeStringList(subTopic?.worksheets),
               referenceMaterials: normalizeStringList(subTopic?.referenceMaterials),
               tryoutSections: normalizeTryoutList(subTopic?.tryoutSections),
+              // Virtual lab experiments ("Practical" mode of the chapter).
+              labExperiments: normalizeTryoutList(subTopic?.labExperiments),
               selfAssessments: normalizeStringList(subTopic?.selfAssessments),
               questionPapers: {
                 basic: normalizeString(subTopic?.questionPapers?.basic),
@@ -975,6 +1017,10 @@ const resolvePlanPayload = async ({ schoolId, campusId, payload, forcedTeacherId
     explanation,
     recap,
     didYouKnow,
+    introductionHtml,
+    explanationHtml,
+    recapHtml,
+    didYouKnowHtml,
     materialsNeeded,
     additionalNotes,
     plannerContent,
@@ -1041,6 +1087,10 @@ const resolvePlanPayload = async ({ schoolId, campusId, payload, forcedTeacherId
       explanation: normalizeString(explanation),
       recap: normalizeString(recap),
       didYouKnow: normalizeString(didYouKnow),
+      introductionHtml: sanitizeRichText(introductionHtml),
+      explanationHtml: sanitizeRichText(explanationHtml),
+      recapHtml: sanitizeRichText(recapHtml),
+      didYouKnowHtml: sanitizeRichText(didYouKnowHtml),
       materialsNeeded: Array.isArray(materialsNeeded)
         ? materialsNeeded.map((item) => normalizeString(item)).filter(Boolean)
         : [],
@@ -1056,6 +1106,10 @@ const resolvePlanPayload = async ({ schoolId, campusId, payload, forcedTeacherId
     },
   };
 };
+
+// Teacher/admin lesson-plan writes change what students see in the learning map.
+router.use(invalidateSmartLearningMapOnContentWrite);
+router.use(studentSyllabusCache.invalidateOnWrite);
 
 router.get('/admin/options', adminAuth, async (req, res) => {
   try {
@@ -1300,6 +1354,55 @@ router.get('/teacher/my', authTeacher, async (req, res) => {
     res.json(plans);
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Published chapters by the OTHER teachers of the same class/section (and
+// subject) — read-only for the requesting teacher, tagged with the author.
+// Editing/deleting stays restricted to the owner by every write route
+// (they all filter by teacherId).
+router.get('/teacher/class-shared', authTeacher, async (req, res) => {
+  try {
+    const schoolId = resolveSchoolId(req);
+    const campusId = resolveCampusId(req);
+    const teacherId = req.user?.id || req.teacher?.id || null;
+    const classId = normalizeString(req.query?.classId);
+    const sectionId = normalizeString(req.query?.sectionId);
+    const subjectId = normalizeString(req.query?.subjectId);
+    if (!schoolId || !teacherId) return res.status(400).json({ error: 'schoolId and teacherId are required' });
+    if (!mongoose.Types.ObjectId.isValid(classId) || !mongoose.Types.ObjectId.isValid(sectionId)) {
+      return res.status(400).json({ error: 'classId and sectionId are required' });
+    }
+
+    // Only teachers who teach this class/section may see its shared plans.
+    const combos = await getAllocationCombos({ schoolId, campusId, classId, sectionId });
+    if (!combos.some((c) => String(c.teacherId) === String(teacherId))) {
+      return res.status(403).json({ error: 'You are not assigned to this class' });
+    }
+
+    const filter = {
+      schoolId,
+      classId,
+      sectionId,
+      teacherId: { $ne: teacherId },
+      status: 'published',
+      isDraft: false,
+    };
+    if (mongoose.Types.ObjectId.isValid(subjectId)) filter.subjectId = subjectId;
+    if (campusId) filter.campusId = campusId;
+
+    const plans = await LessonPlan.find(filter).sort({ date: -1, createdAt: -1 }).lean();
+    const nameById = new Map(combos.map((c) => [String(c.teacherId), c.teacherName]));
+    const missing = [...new Set(plans.map((p) => String(p.teacherId)).filter((id) => !nameById.has(id)))];
+    if (missing.length) {
+      const TeacherUser = require('../models/TeacherUser');
+      const teachers = await TeacherUser.find({ _id: { $in: missing } }).select('name').lean();
+      teachers.forEach((t) => nameById.set(String(t._id), t.name));
+    }
+    res.set('Cache-Control', 'no-store');
+    return res.json(plans.map((p) => ({ ...p, authorName: p.teacherName || nameById.get(String(p.teacherId)) || 'Another teacher' })));
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -1560,7 +1663,69 @@ router.delete('/teacher/:lessonPlanId/status/:statusId', authTeacher, async (req
   }
 });
 
-router.get('/student/status', authStudent, async (req, res) => {
+const buildStudentSessionPlanFilter = async ({ schoolId, campusId, student }) => {
+  const activeYear = await AcademicYear.findOne({ schoolId, isActive: true }).select('_id startDate endDate').lean();
+  if (!activeYear) return null;
+  const campusOr = campusId ? { $or: [{ campusId }, { campusId: null }, { campusId: { $exists: false } }] } : {};
+
+  // Class of the active session: the student's own class if it belongs to it,
+  // otherwise the same-named class inside the active session.
+  let classDoc = student.classId
+    ? await ClassModel.findOne({ _id: student.classId, schoolId }).select('_id academicYearId name').lean()
+    : null;
+  if (!classDoc || String(classDoc.academicYearId) !== String(activeYear._id)) {
+    classDoc = await ClassModel.findOne({
+      schoolId,
+      name: classNameRegex(normalizeLower(student.grade || classDoc?.name)),
+      academicYearId: activeYear._id,
+      ...(campusId ? { campusId } : {}),
+    }).select('_id').lean();
+  }
+  if (!classDoc) return null;
+  let sectionId = null;
+  if (student.sectionId) {
+    const own = await Section.findOne({ _id: student.sectionId, schoolId, classId: classDoc._id }).select('_id').lean();
+    sectionId = own?._id || null;
+  }
+  if (!sectionId && student.section) {
+    const sectionDoc = await Section.findOne({
+      schoolId,
+      classId: classDoc._id,
+      name: { $regex: '^' + escapeRegex(normalizeLower(student.section)) + '$', $options: 'i' },
+    }).select('_id').lean();
+    sectionId = sectionDoc?._id || null;
+  }
+  if (!sectionId) return null;
+
+  const allocations = await TeacherAllocation.find({
+    schoolId, classId: classDoc._id, sectionId, subjectId: { $ne: null }, ...campusOr,
+  }).select('teacherId subjectId').lean();
+  const allocatedPairs = allocations.filter((a) => a.teacherId && a.subjectId)
+    .map((a) => ({ teacherId: a.teacherId, subjectId: a.subjectId }));
+  if (!allocatedPairs.length) {
+    const timetables = await Timetable.find({ schoolId, classId: classDoc._id, sectionId, ...campusOr }).select('entries').lean();
+    timetables.forEach((t) => (t.entries || []).forEach((e) => {
+      if (e.teacherId && e.subjectId && !e.isBreak) allocatedPairs.push({ teacherId: e.teacherId, subjectId: e.subjectId });
+    }));
+  }
+  if (!allocatedPairs.length) return null;
+
+  const start = activeYear.startDate && toDayStart(activeYear.startDate);
+  const end = activeYear.endDate && toDayStart(activeYear.endDate);
+  if (end) end.setHours(23, 59, 59, 999);
+  return {
+    schoolId,
+    status: 'published',
+    isDraft: false,
+    classId: classDoc._id,
+    sectionId,
+    $or: allocatedPairs,
+    ...(campusId ? { campusId } : {}),
+    ...(start || end ? { date: { ...(start ? { $gte: start } : {}), ...(end ? { $lte: end } : {}) } } : {}),
+  };
+};
+
+router.get('/student/status', authStudent, studentSyllabusCache.cache, async (req, res) => {
   try {
     logStudentPortalEvent(req, {
       feature: 'lesson_plan_status',
@@ -1586,9 +1751,9 @@ router.get('/student/status', authStudent, async (req, res) => {
       .lean();
     if (!student) return res.status(404).json({ error: 'Student not found' });
 
-    const className = normalizeLower(student.grade);
-    const sectionName = normalizeLower(student.section);
-    if (!className || !sectionName) {
+    // Active session + allocated teachers + published plans only
+    const planFilter = await buildStudentSessionPlanFilter({ schoolId, campusId, student });
+    if (!planFilter) {
       logStudentPortalEvent(req, {
         feature: 'lesson_plan_status',
         action: 'lesson_plan_status.fetch',
@@ -1600,28 +1765,13 @@ router.get('/student/status', authStudent, async (req, res) => {
       });
       return res.json([]);
     }
-
-    const planFilter = {
-      schoolId,
-      className: classNameRegex(className),
-      sectionName: { $regex: `^${escapeRegex(sectionName)}$`, $options: 'i' },
-    };
-    if (campusId) planFilter.campusId = campusId;
-    if (req.query?.fromDate || req.query?.toDate) {
-      planFilter.date = {};
-      if (req.query?.fromDate) {
-        const from = toDayStart(req.query.fromDate);
-        if (from) planFilter.date.$gte = from;
-      }
-      if (req.query?.toDate) {
-        const to = toDayStart(req.query.toDate);
-        if (to) {
-          to.setHours(23, 59, 59, 999);
-          planFilter.date.$lte = to;
-        }
-      }
-      if (!Object.keys(planFilter.date).length) delete planFilter.date;
-    }
+    const dateRange = { ...planFilter.date };
+    const from = toDayStart(req.query?.fromDate);
+    const to = toDayStart(req.query?.toDate);
+    if (to) to.setHours(23, 59, 59, 999);
+    if (from && (!dateRange.$gte || from > dateRange.$gte)) dateRange.$gte = from;
+    if (to && (!dateRange.$lte || to < dateRange.$lte)) dateRange.$lte = to;
+    if (Object.keys(dateRange).length) planFilter.date = dateRange;
 
     const plans = await LessonPlan.find(planFilter).sort({ date: -1, createdAt: -1 }).lean();
     if (!plans.length) {
@@ -1640,26 +1790,30 @@ router.get('/student/status', authStudent, async (req, res) => {
     const planIds = plans.map((plan) => plan._id);
     const statusFilter = { schoolId, lessonPlanId: { $in: planIds } };
     if (campusId) statusFilter.campusId = campusId;
-    if (req.query?.fromDate || req.query?.toDate) {
-      statusFilter.date = {};
-      if (req.query?.fromDate) {
-        const from = toDayStart(req.query.fromDate);
-        if (from) statusFilter.date.$gte = from;
-      }
-      if (req.query?.toDate) {
-        const to = toDayStart(req.query.toDate);
-        if (to) {
-          to.setHours(23, 59, 59, 999);
-          statusFilter.date.$lte = to;
-        }
-      }
-      if (!Object.keys(statusFilter.date).length) {
-        delete statusFilter.date;
-      }
-    }
+    if (planFilter.date) statusFilter.date = planFilter.date;
 
     const statuses = await LessonPlanCompletion.find(statusFilter).sort({ date: -1, createdAt: -1 }).lean();
     const planById = new Map(plans.map((plan) => [String(plan._id), plan]));
+    // Textbook chapter each lesson belongs to (Chapter N — "Computer Basics"), so students can see progress chapter-wise
+    const chapterMetaOf = (plan) => {
+      const first = Array.isArray(plan?.plannerContent?.chapters) ? plan.plannerContent.chapters[0] : null;
+      const unitNumber = Number(first?.unitNumber) > 0 ? Math.floor(Number(first.unitNumber)) : null;
+      return {
+        unitNumber,
+        unitTitle: String(first?.unitTitle || '').trim(),
+        lessonTitle: String(first?.title || plan?.title || '').trim(),
+        planCreatedAt: plan?.createdAt || null,
+        // Chapters in this plan (e.g. "Computer Basics") with their topics
+        // (e.g. "Introduction to Computers"), in the teacher's order.
+        plannerChapters: (Array.isArray(plan?.plannerContent?.chapters) ? plan.plannerContent.chapters : [])
+          .map((ch) => ({
+            title: String(ch?.title || '').trim(),
+            unitNumber: Number(ch?.unitNumber) > 0 ? Math.floor(Number(ch.unitNumber)) : null,
+            topics: (Array.isArray(ch?.topics) ? ch.topics : []).map((t) => String(t?.title || '').trim()).filter(Boolean),
+          }))
+          .filter((ch) => ch.title),
+      };
+    };
     const statusKeySet = new Set(
       statuses.map((row) => `${String(row.lessonPlanId)}::${toDayStart(row.date)?.toISOString() || ''}`)
     );
@@ -1677,6 +1831,7 @@ router.get('/student/status', authStudent, async (req, res) => {
           className: plan.className,
           sectionName: plan.sectionName,
           teacherName: plan.teacherName,
+          ...chapterMetaOf(plan),
           date,
           status: 'pending',
           isCompleted: false,
@@ -1695,6 +1850,7 @@ router.get('/student/status', authStudent, async (req, res) => {
         className: row.className || plan?.className || '',
         sectionName: row.sectionName || plan?.sectionName || '',
         teacherName: row.teacherName || plan?.teacherName || 'Teacher',
+        ...chapterMetaOf(plan),
       };
     });
 
@@ -2056,17 +2212,13 @@ router.delete('/teacher/smart-learning/chapter', authTeacher, async (req, res) =
       isDraft: false,
     };
     if (campusId) planFilter.campusId = campusId;
-    if (planId) planFilter._id = planId;
-
     const plans = await LessonPlan.find(planFilter);
-    const matchingPlans = planId
-      ? plans
-      : title
-        ? plans.filter((plan) => {
-            const planner = sanitizePlannerContent(plan.plannerContent);
-            return (planner.chapters || []).some((chapter) => normalizeLower(chapter?.title) === normalizeLower(title));
-          })
-        : plans;
+    const matchingPlans = plans.filter((plan) => {
+      if (planId && String(plan._id) === planId) return true;
+      if (!title) return false;
+      const planner = sanitizePlannerContent(plan.plannerContent);
+      return (planner.chapters || []).some((chapter) => normalizeLower(chapter?.title) === normalizeLower(title));
+    });
 
     if (!matchingPlans.length) {
       return res.json({
@@ -2100,7 +2252,7 @@ router.delete('/teacher/smart-learning/chapter', authTeacher, async (req, res) =
     let updatedPlans = 0;
     for (const plan of matchingPlans) {
       const planner = sanitizePlannerContent(plan.plannerContent);
-      const shouldArchiveWholePlan = planId && (planner.chapters || []).length <= 1;
+      const shouldArchiveWholePlan = String(plan._id) === planId && (planner.chapters || []).length <= 1;
       const remainingChapters = shouldArchiveWholePlan
         ? []
         : title
@@ -2136,7 +2288,7 @@ router.delete('/teacher/smart-learning/chapter', authTeacher, async (req, res) =
 });
 
 
-router.get('/student/smart-learning-map', authStudent, async (req, res) => {
+router.get('/student/smart-learning-map', authStudent, smartLearningMapCache.cache, async (req, res) => {
   try {
     const schoolId = resolveSchoolId(req);
     const campusId = resolveCampusId(req);
@@ -2155,13 +2307,62 @@ router.get('/student/smart-learning-map', authStudent, async (req, res) => {
       .lean();
     if (!student) return res.status(404).json({ error: 'Student not found' });
 
-    const classId = student.classId || null;
-    const sectionId = student.sectionId || null;
+    let classId = student.classId || null;
+    let sectionId = student.sectionId || null;
+    // Legacy student records store names only. Resolve them within the active
+    // session before checking allocations, rather than matching all years.
+    if (!classId || !sectionId) {
+      const activeYear = await AcademicYear.findOne({ schoolId, isActive: true }).select('_id').lean();
+      const classDoc = classId
+        ? await ClassModel.findOne({ _id: classId, schoolId }).select('_id').lean()
+        : await ClassModel.findOne({
+          schoolId,
+          name: classNameRegex(normalizeLower(student.grade)),
+          ...(activeYear ? { academicYearId: activeYear._id } : {}),
+          ...(campusId ? { campusId } : {}),
+        }).select('_id').lean();
+      if (!classDoc) return res.json({ subjects: [] });
+      classId = classDoc._id;
+      if (!sectionId) {
+        const sectionDoc = await Section.findOne({
+          schoolId,
+          classId,
+          name: { $regex: '^' + escapeRegex(normalizeLower(student.section)) + '$', $options: 'i' },
+        }).select('_id').lean();
+        sectionId = sectionDoc?._id || null;
+      }
+    }
+    if (!classId || !sectionId) return res.json({ subjects: [] });
+
+    const allocations = await TeacherAllocation.find({
+      schoolId,
+      classId,
+      sectionId,
+      subjectId: { $ne: null },
+      ...(campusId ? { $or: [{ campusId }, { campusId: null }, { campusId: { $exists: false } }] } : {}),
+    }).select('teacherId subjectId').lean();
+    const allocatedPairs = allocations.filter((allocation) => allocation.teacherId && allocation.subjectId)
+      .map((allocation) => ({ teacherId: allocation.teacherId, subjectId: allocation.subjectId }));
+    if (!allocatedPairs.length) {
+      const timetables = await Timetable.find({
+        schoolId, classId, sectionId,
+        ...(campusId ? { $or: [{ campusId }, { campusId: null }, { campusId: { $exists: false } }] } : {}),
+      }).select('entries').lean();
+      timetables.forEach((timetable) => {
+        (timetable.entries || []).forEach((entry) => {
+          if (entry.teacherId && entry.subjectId && !entry.isBreak) {
+            allocatedPairs.push({ teacherId: entry.teacherId, subjectId: entry.subjectId });
+          }
+        });
+      });
+    }
+    if (!allocatedPairs.length) return res.json({ subjects: [] });
 
     const planFilter = {
       schoolId,
       status: 'published',
-      isDraft: false
+      isDraft: false,
+      $or: allocatedPairs,
     };
     if (campusId) planFilter.campusId = campusId;
 
@@ -2307,10 +2508,29 @@ router.get('/student/smart-learning-map', authStudent, async (req, res) => {
         explanation: normalizeString(plan?.explanation) || '',
         recap: normalizeString(plan?.recap) || '',
         didYouKnow: normalizeString(plan?.didYouKnow) || '',
+        introductionHtml: plan?.introductionHtml || '',
+        explanationHtml: plan?.explanationHtml || '',
+        recapHtml: plan?.recapHtml || '',
+        didYouKnowHtml: plan?.didYouKnowHtml || '',
+        unitNumber: Number(chapter?.unitNumber) > 0 ? Math.floor(Number(chapter.unitNumber)) : null,
+        unitTitle: normalizeString(chapter?.unitTitle),
+        // When several published plans share a chapter, the most recently
+        // published/edited one must win (see mergeChapterMeta).
+        sourceUpdatedAt: new Date(plan?.updatedAt || plan?.publishedAt || plan?.createdAt || 0).getTime() || 0,
       };
     };
 
-    const mergeChapterMeta = (currentMeta = {}, nextMeta = {}) => ({
+    const mergeChapterMeta = (existingMeta = {}, incomingMeta = {}) => {
+      // nextMeta = the newer plan (its text wins), currentMeta = the older one
+      // (only fills gaps). Plans arrive newest-first, so without this the
+      // OLDEST plan's introduction overwrote a teacher's latest edit.
+      const incomingIsNewer = (incomingMeta.sourceUpdatedAt || 0) >= (existingMeta.sourceUpdatedAt || 0);
+      const nextMeta = incomingIsNewer ? incomingMeta : existingMeta;
+      const currentMeta = incomingIsNewer ? existingMeta : incomingMeta;
+      return {
+      sourceUpdatedAt: Math.max(existingMeta.sourceUpdatedAt || 0, incomingMeta.sourceUpdatedAt || 0),
+      unitNumber: nextMeta.unitNumber || currentMeta.unitNumber || null,
+      unitTitle: nextMeta.unitTitle || currentMeta.unitTitle || '',
       date: nextMeta.date || currentMeta.date || null,
       day: nextMeta.day || currentMeta.day || '',
       duration: nextMeta.duration || currentMeta.duration || '',
@@ -2322,7 +2542,13 @@ router.get('/student/smart-learning-map', authStudent, async (req, res) => {
       explanation: nextMeta.explanation || currentMeta.explanation || '',
       recap: nextMeta.recap || currentMeta.recap || '',
       didYouKnow: nextMeta.didYouKnow || currentMeta.didYouKnow || '',
-    });
+      // Formatted copy travels with the text it belongs to.
+      introductionHtml: nextMeta.introduction ? (nextMeta.introductionHtml || '') : (currentMeta.introductionHtml || ''),
+      explanationHtml: nextMeta.explanation ? (nextMeta.explanationHtml || '') : (currentMeta.explanationHtml || ''),
+      recapHtml: nextMeta.recap ? (nextMeta.recapHtml || '') : (currentMeta.recapHtml || ''),
+      didYouKnowHtml: nextMeta.didYouKnow ? (nextMeta.didYouKnowHtml || '') : (currentMeta.didYouKnowHtml || ''),
+      };
+    };
 
     const ensureChapterTopicSubTopic = (subjectEntry, plan, chapter, topic, subTopic) => {
       const chapterTitle = normalizeString(chapter?.title) || 'Chapter';
@@ -2558,6 +2784,28 @@ router.get('/student/smart-learning-map', authStudent, async (req, res) => {
         }
         const chapterEntry = subjectEntry.chapters.get(chapterKey);
         chapterEntry.meta = mergeChapterMeta(chapterEntry.meta, buildChapterMeta(plan, chapter));
+        // Keep an authoritative upload list from the most recently saved plan.
+        // The historical topic/material map below may contain older publications.
+        const attachmentVersion = new Date(plan.updatedAt || plan.createdAt || plan.date || 0).getTime();
+        if (chapterEntry.attachmentVersion === undefined || attachmentVersion > chapterEntry.attachmentVersion) {
+          chapterEntry.attachmentVersion = attachmentVersion;
+          chapterEntry.teacherName = normalizeString(plan.teacherName);
+          const currentAttachments = normalizeStringList(plan.materialsNeeded).map((item) => parseResourceRef(item));
+          (chapter.topics || []).forEach((topic) => {
+            (topic.subTopics || []).forEach((sub) => {
+              normalizeStringList(sub.worksheets).forEach((item) => {
+                currentAttachments.push({ ...parseResourceRef(item), bucket: 'Worksheet' });
+              });
+              normalizeStringList(sub.studyMaterials).forEach((item) => {
+                currentAttachments.push({ ...parseResourceRef(item), bucket: 'Article Reference' });
+              });
+            });
+          });
+          chapterEntry.currentAttachments = currentAttachments.filter((item) => item.url).map((item, index) => ({
+            ...item,
+            id: `current-attachment-${plan._id}-${index}`,
+          }));
+        }
         const planUploads = normalizeStringList(plan.materialsNeeded).map((item, index) => {
           const resource = parseResourceRef(item);
           return {
@@ -2601,6 +2849,7 @@ router.get('/student/smart-learning-map', authStudent, async (req, res) => {
           }
           const topicEntry = subjectEntry.topics.get(subjectTopicKey);
           if (!Array.isArray(topicEntry.tryoutSections)) topicEntry.tryoutSections = [];
+          if (!Array.isArray(topicEntry.labExperiments)) topicEntry.labExperiments = [];
           const chapterTopicEntry = chapterEntry.topics.get(topicKey);
           (topic.subTopics || []).forEach((sub) => {
             const subTitle = normalizeString(sub.title);
@@ -2626,6 +2875,9 @@ router.get('/student/smart-learning-map', authStudent, async (req, res) => {
               const subTopicEntry = chapterTopicEntry.subtopics.get(subTopicId);
               subTopicEntry.worksheetUploads = worksheetUploads;
             }
+            if (Array.isArray(sub.labExperiments)) {
+              topicEntry.labExperiments.push(...sub.labExperiments.filter((e) => e && typeof e === 'object'));
+            }
             if (Array.isArray(sub.tryoutSections)) {
               topicEntry.tryoutSections.push(...sub.tryoutSections);
             }
@@ -2638,11 +2890,17 @@ router.get('/student/smart-learning-map', authStudent, async (req, res) => {
       key: subject.key,
       subjectId: subject.subjectId,
       title: subject.title,
-      chapters: Array.from(subject.chapters.values()).map((chapter) => ({
+      // Standalone/older teaching materials can create map entries, but only
+      // chapters backed by a published plan belong in the course chapter list.
+      chapters: Array.from(subject.chapters.values())
+        .filter((chapter) => Array.isArray(chapter.currentAttachments))
+        .map((chapter) => ({
         id: chapter.id,
         title: chapter.title,
         meta: chapter.meta || {},
         uploads: chapter.uploads || [],
+        currentAttachments: chapter.currentAttachments,
+        teacherName: chapter.teacherName || '',
         topics: Array.from(chapter.topics.values()).map((topic) => ({
           id: topic.id,
           title: topic.title,
@@ -2660,9 +2918,32 @@ router.get('/student/smart-learning-map', authStudent, async (req, res) => {
         title: topic.title,
         subtopics: Array.from(topic.subtopics),
         tryoutSections: topic.tryoutSections,
+        labExperiments: topic.labExperiments || [],
       })),
     }));
 
+    // Keep the subject summary consistent with the published chapter list.
+    // Carry over the teacher's tryout questions collected above (keyed by
+    // topic title) — rebuilding the list must not drop them, or students get
+    // an empty Practice → Tryout tab.
+    subjects.forEach((subject) => {
+      const tryoutsByTopic = new Map();
+      const labsByTopic = new Map();
+      subject.topics.forEach((topic) => {
+        const key = normalizeLower(topic.title);
+        if (Array.isArray(topic.labExperiments) && topic.labExperiments.length) {
+          labsByTopic.set(key, [...(labsByTopic.get(key) || []), ...topic.labExperiments]);
+        }
+        if (!Array.isArray(topic.tryoutSections) || !topic.tryoutSections.length) return;
+        tryoutsByTopic.set(key, [...(tryoutsByTopic.get(key) || []), ...topic.tryoutSections]);
+      });
+      subject.topics = subject.chapters.flatMap((chapter) => chapter.topics.map((topic) => ({
+        title: topic.title,
+        subtopics: topic.subtopics.map((subtopic) => subtopic.title).filter(Boolean),
+        tryoutSections: tryoutsByTopic.get(normalizeLower(topic.title)) || [],
+        labExperiments: labsByTopic.get(normalizeLower(topic.title)) || [],
+      })));
+    });
     await resolveSmartLearningLinks(subjects);
 
     return res.json({ subjects });
@@ -3206,18 +3487,13 @@ router.post('/student/tryout-submit', authStudent, async (req, res) => {
     const normalizedSubjectName = normalizeString(subjectName);
     const normalizedTopicTitle = normalizeString(topicTitle);
 
-    const existing = await TryoutResult.findOne({
+    // Tryouts are practice — every submission is kept as a new attempt.
+    const previousAttempts = await TryoutResult.countDocuments({
       studentId: req.userId,
       schoolId,
       subjectName: normalizedSubjectName,
       topicTitle: normalizedTopicTitle,
-    }).lean();
-    if (existing) {
-      return res.status(409).json({
-        error: 'You have already submitted this tryout.',
-        result: existing,
-      });
-    }
+    });
 
     const answerDocs = questions.map((q, i) => {
       const studentAnswer = answers[i];
@@ -3306,6 +3582,27 @@ router.post('/student/tryout-submit', authStudent, async (req, res) => {
           autoScore = total > 0 ? correctCount / total : null;
         }
         correctAnswer = q.items.map((item, idx) => ({ item, pair: q.pairs[idx] }));
+      } else if (qType === 'image_highlighter' && Array.isArray(q.answerRegions) && q.answerRegions.length) {
+        // Teacher-drawn correct areas vs student boxes (all in % of the image).
+        // A correct area is found when a student box covers its centre or
+        // overlaps ≥30% of it. Boxes that touch no correct area count against.
+        const submitted = Array.isArray(studentAnswer?.value) ? studentAnswer.value : [];
+        const box = (r) => ({ x: Number(r.x) || 0, y: Number(r.y) || 0, w: Math.max(0, Number(r.w) || 0), h: Math.max(0, Number(r.h) || 0) });
+        const regions = q.answerRegions.map(box).filter((r) => r.w > 0 && r.h > 0);
+        const marks = submitted.map(box).filter((m) => m.w > 0 && m.h > 0);
+        const overlap = (a, b) => Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+        const hits = (m, r) => {
+          const cx = r.x + r.w / 2; const cy = r.y + r.h / 2;
+          const coversCentre = cx >= m.x && cx <= m.x + m.w && cy >= m.y && cy <= m.y + m.h;
+          return coversCentre || overlap(m, r) >= 0.3 * r.w * r.h;
+        };
+        const found = regions.filter((r) => marks.some((m) => hits(m, r))).length;
+        const wrong = marks.filter((m) => !regions.some((r) => hits(m, r) || overlap(m, r) > 0)).length;
+        if (regions.length) {
+          isCorrect = found === regions.length && wrong === 0;
+          autoScore = found / (regions.length + wrong);
+        }
+        correctAnswer = q.answerRegions.map((r) => ({ x: r.x, y: r.y, w: r.w, h: r.h, label: r.label || '' }));
       }
 
       return {
@@ -3330,6 +3627,7 @@ router.post('/student/tryout-submit', authStudent, async (req, res) => {
       subjectName: normalizedSubjectName,
       chapterTitle: normalizeString(chapterTitle),
       topicTitle: normalizedTopicTitle,
+      attemptNumber: previousAttempts + 1,
       answers: answerDocs,
       totalQuestions: questions.length,
       autoGradedCount: autoGradedAnswers.length,
@@ -3337,7 +3635,55 @@ router.post('/student/tryout-submit', authStudent, async (req, res) => {
       status: 'submitted',
     });
 
-    return res.status(201).json({ success: true, result: { _id: result._id, autoScore, autoGradedCount: autoGradedAnswers.length, totalQuestions: questions.length } });
+    return res.status(201).json({ success: true, result: { _id: result._id, attemptNumber: result.attemptNumber, autoScore, autoGradedCount: autoGradedAnswers.length, totalQuestions: questions.length } });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/lesson-plans/student/lab-submit — save one run of a Virtual Lab experiment
+router.post('/student/lab-submit', authStudent, async (req, res) => {
+  try {
+    const schoolId = req.schoolId;
+    const studentId = req.user?.id || req.userId;
+    const body = req.body || {};
+    const experimentId = normalizeString(body.experimentId).slice(0, 120);
+    if (!experimentId) return res.status(400).json({ error: 'experimentId is required' });
+    const clampInt = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+    const quizTotal = clampInt(body.quizTotal, 50);
+    const observations = (Array.isArray(body.observations) ? body.observations : [])
+      .slice(0, 50)
+      .map((o) => ({ day: clampInt(o?.day, 365), text: normalizeString(o?.text).slice(0, 1000) }))
+      .filter((o) => o.text);
+    const result = await LabResult.create({
+      studentId,
+      schoolId,
+      experimentId,
+      title: normalizeString(body.title).slice(0, 200),
+      subjectName: normalizeString(body.subjectName).slice(0, 120),
+      chapterTitle: normalizeString(body.chapterTitle).slice(0, 200),
+      topicTitle: normalizeString(body.topicTitle).slice(0, 200),
+      completed: Boolean(body.completed),
+      observations,
+      quizTotal,
+      quizCorrect: Math.min(quizTotal, clampInt(body.quizCorrect, 50)),
+      xp: clampInt(body.xp, 300),
+    });
+    return res.status(201).json({ success: true, result: { _id: result._id, xp: result.xp, createdAt: result.createdAt } });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/lesson-plans/student/lab-results — the student's own lab runs (newest first)
+router.get('/student/lab-results', authStudent, async (req, res) => {
+  try {
+    const results = await LabResult.find({ schoolId: req.schoolId, studentId: req.user?.id || req.userId })
+      .select('experimentId title subjectName chapterTitle topicTitle completed quizCorrect quizTotal xp createdAt')
+      .sort({ createdAt: -1 })
+      .limit(500)
+      .lean();
+    return res.json({ success: true, results });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -3407,3 +3753,5 @@ router.patch('/teacher/tryout-submissions/:id/grade', authTeacher, async (req, r
 });
 
 module.exports = router;
+// exposed for tests
+router.__test = { createPublishedStudentNotification };

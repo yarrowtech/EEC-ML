@@ -45,6 +45,9 @@ const router = express.Router();
 // TTL bounds staleness from writes made elsewhere (attendance, assignments).
 const teacherDashboardCache = createResponseCache({ ttlMs: 30 * 1000 });
 router.use(teacherDashboardCache.invalidateOnWrite);
+// Student directory / roster: rarely changes, so keep it a little longer.
+const teacherStudentsCache = createResponseCache({ ttlMs: 2 * 60 * 1000 });
+router.use(teacherStudentsCache.invalidateOnWrite);
 
 // Teacher check-in/out, leave and expense writes feed the admin HR screens —
 // drop the admin HR response cache so those show the change immediately.
@@ -155,6 +158,22 @@ const studentIsWithinScope = (student, scope = []) => {
     if (!scopeSection) return true;
     return studentSection === scopeSection;
   });
+};
+
+// Only students enrolled in the active academic year (not archived / left).
+const INACTIVE_STUDENT_STATUSES = new Set(['left', 'inactive', 'passed out', 'passedout', 'alumni', 'transferred', 'graduated', 'archived']);
+const sessionToken = (value) => String(value || '').replace(/\s+/g, '').replace(/[–—/]/g, '-').toLowerCase();
+const loadActiveYearName = async (schoolId) => {
+  if (!schoolId) return '';
+  const year = await AcademicYear.findOne({ schoolId, isActive: true }).select('name').lean();
+  return String(year?.name || '').trim();
+};
+const isCurrentStudent = (student, activeYearName) => {
+  if (student?.isArchived) return false;
+  if (INACTIVE_STUDENT_STATUSES.has(String(student?.status || '').trim().toLowerCase())) return false;
+  const year = String(student?.academicYear || '').trim();
+  if (activeYearName && year && sessionToken(year) !== sessionToken(activeYearName)) return false;
+  return true;
 };
 
 const startOfDay = (value) => {
@@ -496,19 +515,48 @@ router.get('/', authTeacher, teacherDashboardCache.cache, async (req, res) => {
 
     const campusId = req.campusId || req.user?.campusId || null;
     const teacherId = req.user?.id;
-    const teacher = teacherId
-      ? await TeacherUser.findById(teacherId).select('name campusName campusType').lean()
-      : null;
-
     const studentFilter = { schoolId };
     if (campusId) {
       studentFilter.campusId = campusId;
     }
-    const scope = await buildTeacherScope({ schoolId, campusId, teacherId });
-    const students = await StudentUser.find(studentFilter)
-      .select('name grade section attendance attendanceSummary')
-      .lean();
-    const scopedStudents = students.filter((student) => studentIsWithinScope(student, scope));
+    const activityCampusFilter = campusId
+      ? { $or: [{ campusId }, { campusId: null }, { campusId: { $exists: false } }] }
+      : {};
+    // Every query below that doesn't depend on another one is started now and
+    // awaited later — the old version ran ~15 Mongo round-trips back to back.
+    const recentP = teacherId
+      ? Promise.all([
+        Assignment.find({ schoolId, teacherId, ...activityCampusFilter })
+          .sort({ createdAt: -1 }).limit(4).select('title class section subject createdAt status').lean(),
+        ParentMeeting.find({ schoolId, teacherId, ...activityCampusFilter })
+          .sort({ updatedAt: -1 }).limit(4).select('title status meetingDate meetingTime createdAt updatedAt').lean(),
+      ])
+      : Promise.resolve([[], []]);
+    const timetablesP = teacherId
+      ? Timetable.find({ schoolId, ...(campusId ? { campusId } : {}), 'entries.teacherId': teacherId }).lean().exec()
+      : Promise.resolve([]);
+    const completedTasksP = teacherId
+      ? TeacherTaskAcknowledgement.find({ schoolId, teacherId }).select('assignmentId').lean().exec()
+      : Promise.resolve([]);
+    const coverAdminP = Admin.findOne({ schoolId, role: 'admin', coverImage: { $nin: [null, ''] } })
+      .select('coverImage').lean().exec();
+    const activeYearP = schoolId
+      ? AcademicYear.findOne({ schoolId, isActive: true }).select('name').lean().exec()
+      : Promise.resolve(null);
+    // Pre-started queries are awaited later; mark them handled so a failure
+    // surfaces at its await (caught below) rather than as an unhandled rejection.
+    [recentP, timetablesP, completedTasksP, coverAdminP, activeYearP].forEach((p) => p.catch(() => {}));
+
+    const [teacher, scope, students] = await Promise.all([
+      teacherId ? TeacherUser.findById(teacherId).select('name campusName campusType username empId department designation profilePic').lean() : null,
+      buildTeacherScope({ schoolId, campusId, teacherId }),
+      // Only recent attendance is used (today + last few marked days).
+      StudentUser.find(studentFilter)
+        .select({ name: 1, grade: 1, section: 1, status: 1, isArchived: 1, academicYear: 1, attendanceSummary: 1, attendance: { $slice: -60 } })
+        .lean(),
+    ]);
+    const currentYearName = String((await activeYearP)?.name || '').trim();
+    const scopedStudents = students.filter((student) => studentIsWithinScope(student, scope) && isCurrentStudent(student, currentYearName));
     const studentIds = scopedStudents.map((student) => student._id);
 
     const today = new Date();
@@ -535,8 +583,15 @@ router.get('/', authTeacher, teacherDashboardCache.cache, async (req, res) => {
       ? Math.round((attendancePresent / attendanceMarked) * 1000) / 10
       : 0;
 
+    const recentResultsP = studentIds.length > 0
+      ? ExamResult.find({ schoolId, studentId: { $in: studentIds }, published: true })
+        .populate('examId', 'subject title').sort({ updatedAt: -1 }).limit(4).lean().exec()
+      : Promise.resolve([]);
+    recentResultsP.catch(() => {});
     const progressDocs = studentIds.length > 0
-      ? await StudentProgress.find({ schoolId, studentId: { $in: studentIds } }).lean()
+      ? await StudentProgress.find({ schoolId, studentId: { $in: studentIds } })
+        .select('studentId submissions.assignmentId submissions.status submissions.submittedAt progressMetrics.subject progressMetrics.averageScore improvementTrend')
+        .lean()
       : [];
 
     let pendingEvaluations = 0;
@@ -613,11 +668,7 @@ router.get('/', authTeacher, teacherDashboardCache.cache, async (req, res) => {
     let resultActivities = [];
     try {
       if (studentIds.length > 0) {
-        const recentResults = await ExamResult.find({ schoolId, studentId: { $in: studentIds }, published: true })
-          .populate('examId', 'subject title')
-          .sort({ updatedAt: -1 })
-          .limit(4)
-          .lean();
+        const recentResults = await recentResultsP;
         resultActivities = recentResults.map((result) => {
           const student = studentMap.get(String(result.studentId));
           const subject = result.examId?.subject || result.examId?.title || 'exam';
@@ -634,23 +685,7 @@ router.get('/', authTeacher, teacherDashboardCache.cache, async (req, res) => {
       console.warn('recentActivities: exam results lookup failed', resultErr?.message);
     }
 
-    const activityCampusFilter = campusId
-      ? { $or: [{ campusId }, { campusId: null }, { campusId: { $exists: false } }] }
-      : {};
-    const [recentAssignments, recentMeetings] = teacherId
-      ? await Promise.all([
-        Assignment.find({ schoolId, teacherId, ...activityCampusFilter })
-          .sort({ createdAt: -1 })
-          .limit(4)
-          .select('title class section subject createdAt status')
-          .lean(),
-        ParentMeeting.find({ schoolId, teacherId, ...activityCampusFilter })
-          .sort({ updatedAt: -1 })
-          .limit(4)
-          .select('title status meetingDate meetingTime createdAt updatedAt')
-          .lean(),
-      ])
-      : [[], []];
+    const [recentAssignments, recentMeetings] = await recentP;
     const assignmentActivities = recentAssignments.map((assignment) => ({
       id: `assignment-created-${assignment._id}`,
       type: 'assignment',
@@ -716,13 +751,7 @@ router.get('/', authTeacher, teacherDashboardCache.cache, async (req, res) => {
       .sort((a, b) => b.score - a.score)
       .slice(0, 4);
 
-    const timetables = teacherId
-      ? await Timetable.find({
-        schoolId,
-        ...(campusId ? { campusId } : {}),
-        'entries.teacherId': teacherId,
-      }).lean()
-      : [];
+    const timetables = await timetablesP;
 
     const subjectIds = new Set();
     const classIds = new Set();
@@ -831,9 +860,7 @@ router.get('/', authTeacher, teacherDashboardCache.cache, async (req, res) => {
       return startMinutes !== null && startMinutes >= currentMinutes;
     }) || null;
 
-    const completedTasks = teacherId
-      ? await TeacherTaskAcknowledgement.find({ schoolId, teacherId }).select('assignmentId').lean()
-      : [];
+    const completedTasks = await completedTasksP;
     const completedAssignmentIds = completedTasks.map((item) => item.assignmentId).filter(Boolean);
     const assignmentFilter = {
       schoolId,
@@ -890,9 +917,7 @@ router.get('/', authTeacher, teacherDashboardCache.cache, async (req, res) => {
       .slice(0, 5);
 
     // School cover photo for the greeting banner (set in admin settings).
-    const coverAdmin = await Admin.findOne({ schoolId, role: 'admin', coverImage: { $nin: [null, ''] } })
-      .select('coverImage')
-      .lean();
+    const coverAdmin = await coverAdminP;
 
     res.json({
       school: { coverImage: coverAdmin?.coverImage || '' },
@@ -900,6 +925,12 @@ router.get('/', authTeacher, teacherDashboardCache.cache, async (req, res) => {
         name: teacher?.name || 'Teacher',
         campusName: teacher?.campusName || null,
         campusType: teacher?.campusType || null,
+        username: teacher?.username || '',
+        empId: teacher?.empId ?? null,
+        department: teacher?.department || '',
+        designation: teacher?.designation || '',
+        profilePic: teacher?.profilePic || '',
+        academicYear: (await activeYearP.catch(() => null))?.name || '',
       },
       stats: {
         totalStudents: scopedStudents.length,
@@ -933,6 +964,7 @@ router.get('/', authTeacher, teacherDashboardCache.cache, async (req, res) => {
       })),
     });
   } catch (err) {
+    console.error('teacher dashboard failed:', err?.stack || err);
     res.status(500).json({ error: err.message || 'Unable to load dashboard data' });
   }
 });
@@ -1106,7 +1138,7 @@ router.get('/allocations', authTeacher, teacherDashboardCache.cache, async (req,
   }
 });
 
-router.get('/students', authTeacher, async (req, res) => {
+router.get('/students', authTeacher, teacherStudentsCache.cache, async (req, res) => {
   // #swagger.tags = ['Teacher Dashboard']
   try {
     const schoolId = req.schoolId || req.user?.schoolId || null;
@@ -1143,9 +1175,13 @@ router.get('/students', authTeacher, async (req, res) => {
 
     // Fetch students
     const students = await StudentUser.find(studentFilter)
-      .select('name username rollNumber grade section className sectionName campusId campusName attendance attendanceSummary profilePic')
+      .select('name username rollNumber roll grade section className sectionName campusId campusName attendance attendanceSummary profilePic status isArchived academicYear admissionNumber gender dob bloodGroup mobile email address fatherName fatherPhone motherName motherPhone guardianName guardianPhone guardianEmail guardianRelation')
       .sort({ grade: 1, section: 1, rollNumber: 1 })
-      .lean();
+      .lean()
+      .then(async (rows) => {
+        const yearName = await loadActiveYearName(schoolId);
+        return rows.filter((student) => isCurrentStudent(student, yearName));
+      });
 
     // Format students with their class-section labels
     const formattedStudents = students
@@ -1169,6 +1205,23 @@ router.get('/students', authTeacher, async (req, res) => {
           campusName: student.campusName,
           profilePic: student.profilePic,
           attendance: student.attendance || [],
+          // directory details (class teacher / subject teacher of this section)
+          roll: student.roll ?? null,
+          admissionNumber: student.admissionNumber || '',
+          gender: student.gender || '',
+          dob: student.dob || '',
+          bloodGroup: student.bloodGroup || '',
+          mobile: student.mobile || '',
+          email: student.email || '',
+          address: student.address || '',
+          fatherName: student.fatherName || '',
+          fatherPhone: student.fatherPhone || '',
+          motherName: student.motherName || '',
+          motherPhone: student.motherPhone || '',
+          guardianName: student.guardianName || '',
+          guardianPhone: student.guardianPhone || '',
+          guardianEmail: student.guardianEmail || '',
+          guardianRelation: student.guardianRelation || '',
         };
       });
 
@@ -1933,6 +1986,9 @@ router.get('/routine', authTeacher, async (req, res) => {
           className,
           sectionName,
           classLabel,
+          classId: String(tt.classId?._id || tt.classId || ''),
+          sectionId: String(tt.sectionId?._id || tt.sectionId || ''),
+          subjectId: String(entry.subjectId?._id || entry.subjectId || ''),
           room: entry.room || entry.roomId?.roomNumber || 'TBA',
           roomNumber: entry.roomId?.roomNumber || entry.room || '',
           floor: entry.roomId?.floorId?.name || '',
@@ -2148,6 +2204,7 @@ router.put('/complaints/:id/status', authTeacher, async (req, res) => {
     }
 
     const previousStatus = complaint.status;
+    const previousNotes = complaint.resolutionNotes || '';
     complaint.status = status;
     if (typeof resolutionNotes === 'string') {
       complaint.resolutionNotes = resolutionNotes;
@@ -2167,7 +2224,7 @@ router.put('/complaints/:id/status', authTeacher, async (req, res) => {
     }
 
     await complaint.save();
-    notifyParentComplaintStatus(complaint, { previousStatus, actorName: teacher.name || 'Class Teacher' });
+    notifyParentComplaintStatus(complaint, { previousStatus, previousNotes, actorName: teacher.name || 'Class Teacher', actorType: 'teacher' });
 
     const guardianNames = await resolveComplaintGuardianNames([complaint], schoolId);
     res.json(formatTeacherComplaint(complaint, guardianNames.get(String(complaint._id))));

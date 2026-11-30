@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { io } from 'socket.io-client';
 import { createPortal } from 'react-dom';
 import {
-  MessageSquare, Send, Search, ChevronLeft,
+  MessageSquare, Send, Search, ChevronLeft, ChevronRight,
   Info, PlusCircle, X, Loader2, GraduationCap, Check, CheckCheck, User, Users, Palette, Lock, Link2, ExternalLink, Pencil, ChevronDown, Phone, Hash, Mail, MoreVertical
 } from 'lucide-react';
 import { decryptChatMessage, encryptChatMessage, ensureE2EEIdentity } from '../utils/chatE2EE';
@@ -111,7 +111,31 @@ const formatLastSeen = (ts) => {
   const isYesterday = d.toDateString() === yesterday.toDateString();
   if (sameDay) return `today at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   if (isYesterday) return `yesterday at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-  return d.toLocaleString([], { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysAgo = Math.floor((startOfToday - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+  if (daysAgo > 0 && daysAgo < 7) return `${d.toLocaleDateString([], { weekday: 'short' })} at ${time}`;
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return `${d.toLocaleDateString([], { day: '2-digit', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })} at ${time}`;
+};
+
+const getOtherReceipt = (list, myId, key) => {
+  const entry = (Array.isArray(list) ? list : []).find((e) => e?.userId && String(e.userId?._id || e.userId) !== String(myId || ''));
+  return entry ? (entry[key] || null) : null;
+};
+const formatReceiptTime = (ts) => (ts
+  ? new Date(ts).toLocaleString([], { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+  : null);
+
+// Double tick only once the recipient has actually been online since the message was sent.
+// recipientPresence === undefined means unknown (e.g. group chat) -> keep server-ack behaviour.
+const isDeliveredToRecipient = (msg, recipientPresence) => {
+  if (recipientPresence === undefined) return true;
+  if (!recipientPresence) return false;
+  if (recipientPresence.online) return true;
+  const sentAt = new Date(msg?.createdAt || 0).getTime();
+  const lastSeen = recipientPresence.lastSeen ? new Date(recipientPresence.lastSeen).getTime() : 0;
+  return Boolean(sentAt && lastSeen && lastSeen >= sentAt);
 };
 
 const dayKey = (ts) => {
@@ -511,8 +535,11 @@ const EditMessageModal = ({ draft, saving, theme, onChange, onCancel, onSave }) 
 };
 
 const ChatMessage = ({
+  recipientPresence,
   msg,
   isMine,
+  // Only the last bubble of a run from the same sender gets the squared "tail" corner.
+  isLastInGroup = true,
   myId,
   fallbackSenderName = '',
   showSenderLabel = true,
@@ -538,8 +565,8 @@ const ChatMessage = ({
     );
   }
   const optimistic = Boolean(msg?._optimistic);
-  const delivered = isMine && !optimistic;
-  const seen = isMine && delivered && isSeenByOther(msg, myId);
+  const seen = isMine && !optimistic && isSeenByOther(msg, myId);
+  const delivered = isMine && !optimistic && (seen || Boolean(getOtherReceipt(msg?.deliveredTo, myId, 'deliveredAt')) || isDeliveredToRecipient(msg, recipientPresence));
   const LONG_MESSAGE_LIMIT = 260;
   const messageText = String(msg?.text || '').trim();
   const fullText = messageText || (msg?.encrypted ? '[Encrypted message]' : '');
@@ -566,10 +593,14 @@ const ChatMessage = ({
       document.removeEventListener('keydown', onKey);
     };
   }, [menuOpen]);
-  const showActions = canEdit && !isEditing;
+  const [infoOpen, setInfoOpen] = useState(false);
+  const showActions = isMine && !optimistic && !isEditing;
+  const sentAt = msg?.createdAt || msg?.ts || null;
+  const readAt = getOtherReceipt(msg?.seenBy, myId, 'seenAt');
+  const deliveredAt = getOtherReceipt(msg?.deliveredTo, myId, 'deliveredAt') || readAt;
 
   return (
-  <div className={`group flex items-center gap-1.5 ${isMine ? 'justify-end' : 'justify-start'} mb-3`}>
+  <div className={`group flex items-center gap-1.5 ${isMine ? 'justify-end' : 'justify-start'} ${isLastInGroup ? 'mb-3' : 'mb-0.5'} ${msg?._clientKey ? (isMine ? 'chat-bubble-in-mine' : 'chat-bubble-in-theirs') : ''}`}>
     {showActions && (
       <div ref={menuRef} className="relative shrink-0">
         <button
@@ -583,24 +614,56 @@ const ChatMessage = ({
           <MoreVertical className="h-4 w-4" />
         </button>
         {menuOpen && (
-          <div className="absolute right-0 top-full z-20 mt-1 min-w-32 overflow-hidden rounded-xl border border-slate-100 bg-white py-1 shadow-xl">
+          <div className="absolute right-full top-1/2 z-30 mr-1 w-36 -translate-y-1/2 overflow-hidden rounded-xl border border-slate-100 bg-white py-1 shadow-xl">
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => { setMenuOpen(false); onStartEdit(); }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                Edit
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => { setMenuOpen(false); onStartEdit(); }}
+              onClick={() => { setMenuOpen(false); setInfoOpen(true); }}
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-50"
             >
-              <Pencil className="h-3.5 w-3.5" />
-              Edit
+              <Info className="h-3.5 w-3.5" />
+              Info
             </button>
           </div>
+        )}
+        {infoOpen && createPortal(
+          <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/30 p-4" onClick={() => setInfoOpen(false)}>
+            <div className="w-full max-w-xs rounded-2xl bg-white p-4 shadow-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Message info">
+              <div className="mb-3 flex items-center justify-between">
+                <h3 className="text-[15px] font-bold text-slate-900">Message info</h3>
+                <button type="button" onClick={() => setInfoOpen(false)} className="rounded-full p-1 text-slate-500 hover:bg-slate-100" aria-label="Close"><X className="h-4 w-4" /></button>
+              </div>
+              <p className="mb-3 line-clamp-3 rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-700 break-words">{fullText}</p>
+              {[
+                { label: 'Sent', icon: <Check className="h-4 w-4 text-slate-400" />, at: sentAt },
+                { label: 'Delivered', icon: <CheckCheck className="h-4 w-4 text-slate-400" />, at: deliveredAt },
+                { label: 'Read', icon: <CheckCheck className="h-4 w-4 text-sky-500" />, at: readAt },
+              ].map((row) => (
+                <div key={row.label} className="flex items-center justify-between border-t border-slate-100 py-2.5 text-sm">
+                  <span className="inline-flex items-center gap-2 font-medium text-slate-700">{row.icon}{row.label}</span>
+                  <span className="text-slate-500">{formatReceiptTime(row.at) || '—'}</span>
+                </div>
+              ))}
+            </div>
+          </div>,
+          document.body
         )}
       </div>
     )}
     <div
       className={`relative max-w-[80%] w-fit rounded-[16px] px-4 py-2.5 text-sm leading-[1.5] shadow-sm
         ${isMine
-          ? 'text-white rounded-br-[4px] shadow-[0_2px_8px_rgba(37,99,235,0.25)]'
-          : 'bg-white text-[#0f172a] rounded-bl-[4px] border border-white/60'}`}
+          ? `text-white ${isLastInGroup ? 'rounded-br-[4px]' : ''} shadow-[0_2px_8px_rgba(37,99,235,0.25)]`
+          : `bg-white text-[#0f172a] ${isLastInGroup ? 'rounded-bl-[4px]' : ''} border border-white/60`}`}
       style={isMine ? { background: `linear-gradient(135deg, ${t.color}, ${t.hover})` } : {}}
     >
       {showSenderLabel && (
@@ -676,7 +739,20 @@ const ChatMessage = ({
 };
 
 // ── ConversationItem component ─────────────────────────────────────────────────
-const ConversationItem = ({ thread, isActive, onClick, typingName, theme }) => {
+// List-preview ticks for my last message (direct chats only).
+const ListTicks = ({ thread, myId, presence }) => {
+  if (thread?.threadType === 'group' || !thread?.lastMessage || !isSameId(thread?.lastSenderId, myId)) return null;
+  const seen = Boolean(thread.lastMessageSeen);
+  const delivered = seen || Boolean(thread.lastMessageDelivered)
+    || (presence ? isDeliveredToRecipient({ createdAt: thread.lastMessageAt }, presence) : false);
+  return (
+    <span className={`mr-1 inline-flex align-[-2px] ${seen ? 'text-sky-500' : 'text-gray-400'}`} title={seen ? 'Seen' : delivered ? 'Delivered' : 'Sent'}>
+      {delivered ? <CheckCheck className="h-3.5 w-3.5" /> : <Check className="h-3.5 w-3.5" />}
+    </span>
+  );
+};
+
+const ConversationItem = ({ thread, isActive, onClick, typingName, theme, myId, presence }) => {
   const t      = theme || THEMES.blue;
   const other  = thread.otherParticipant;
   const name   = other?.name || 'Unknown';
@@ -710,7 +786,7 @@ const ConversationItem = ({ thread, isActive, onClick, typingName, theme }) => {
             className="text-xs truncate"
             style={isTyping ? { color: t.color, fontWeight: 500, fontStyle: 'italic' } : { color: '#6b7280' }}
           >
-            {isTyping ? `${typingName} is typing...` : (thread.lastMessage || 'No messages yet')}
+            {!isTyping && <ListTicks thread={thread} myId={myId} presence={presence} />}{isTyping ? `${typingName} is typing...` : (thread.lastMessage || 'No messages yet')}
           </span>
           {unread > 0 && (
             <span
@@ -727,6 +803,50 @@ const ConversationItem = ({ thread, isActive, onClick, typingName, theme }) => {
 };
 
 // ── ContactItem ────────────────────────────────────────────────────────────────
+// Horizontal chip row: hidden scrollbar, left/right arrows appear only when there is more to scroll.
+const ChipScroller = ({ children }) => {
+  const ref = useRef(null);
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const update = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    setEdges({ left: el.scrollLeft > 2, right: el.scrollLeft + el.clientWidth < el.scrollWidth - 2 });
+  }, []);
+  useEffect(() => {
+    update();
+    const el = ref.current;
+    if (!el || typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [update, children]);
+  const scrollBy = (dir) => ref.current?.scrollBy({ left: dir * Math.max(120, (ref.current?.clientWidth || 0) * 0.7), behavior: "smooth" });
+  const arrow = "absolute top-1/2 z-10 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-600 shadow-sm hover:bg-gray-50";
+  return (
+    <div className="relative mt-2">
+      {edges.left && (
+        <button type="button" onClick={() => scrollBy(-1)} className={`${arrow} left-0`} aria-label="Scroll classes left">
+          <ChevronLeft className="h-3.5 w-3.5" />
+        </button>
+      )}
+      <div
+        ref={ref}
+        onScroll={update}
+        className={`flex gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${edges.left ? "pl-7" : ""} ${edges.right ? "pr-7" : ""}`}
+        role="tablist"
+        aria-label="Filter by class"
+      >
+        {children}
+      </div>
+      {edges.right && (
+        <button type="button" onClick={() => scrollBy(1)} className={`${arrow} right-0`} aria-label="Scroll classes right">
+          <ChevronRight className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
+};
+
 const ContactItem = ({ contact, onClick, theme }) => {
   const t = theme || THEMES.blue;
   return (
@@ -945,6 +1065,7 @@ const TeacherChat = () => {
   const [contacts, setContacts] = useState([]);
   const [showContacts, setShowContacts] = useState(false);
   const [contactQuery, setContactQuery] = useState('');
+  const [contactClass, setContactClass] = useState('ALL');
   const [contactError, setContactError] = useState('');
   const [loadingThreads, setLoadingThreads] = useState(true);
   const [syncingThreads, setSyncingThreads] = useState(false);
@@ -1283,7 +1404,9 @@ const TeacherChat = () => {
               ...t,
               lastMessage: previewText || optimisticTextForMine || sanitizePreviewText(t.lastMessage),
               lastMessageAt: msg.createdAt,
-              unreadCount: isActiveThread ? 0 : (t.unreadCount || 0) + 1,
+              lastSenderId: msg.senderId, lastMessageSeen: false, lastMessageDelivered: false,
+              // Unread is counted by 'thread-updated'; counting here too doubled it.
+              unreadCount: isActiveThread ? 0 : (t.unreadCount || 0),
             }
           : t
       ));
@@ -1301,14 +1424,16 @@ const TeacherChat = () => {
         if (prev.some((item) => String(item?._id) === String(msg?._id))) return prev;
         // FIFO match, same reasoning as the `new-message` handler above.
         const optimisticIndex = prev.findIndex((item) => item?._optimistic && isSameId(item.senderId, msg.senderId));
-        if (optimisticIndex === -1) return [...prev, msg];
+        // _clientKey keeps the React key stable when the server copy replaces the
+        // optimistic one, so the bubble isn't remounted (and its entry animation doesn't replay).
+        if (optimisticIndex === -1) return [...prev, { ...msg, _clientKey: `live-${msg._id}` }];
         const next = [...prev];
-        next[optimisticIndex] = msg;
+        next[optimisticIndex] = { ...msg, _clientKey: prev[optimisticIndex]._clientKey };
         return next;
       });
     });
 
-    socket.on('thread-updated', async ({ threadId, lastMessage, lastMessageAt, message }) => {
+    socket.on('thread-updated', async ({ threadId, lastMessage, lastMessageAt, message, edited }) => {
       let resolvedLastMessage = sanitizePreviewText(lastMessage);
       if (message) {
         const decrypted = await decryptForUI(message);
@@ -1320,9 +1445,10 @@ const TeacherChat = () => {
               ...t,
               lastMessage: resolvedLastMessage || sanitizePreviewText(t.lastMessage),
               lastMessageAt,
+              ...(message && !edited ? { lastSenderId: message.senderId, lastMessageSeen: false, lastMessageDelivered: false } : {}),
               unreadCount: activeThreadIdRef.current === threadId
                 ? 0
-                : (isSameId(message?.senderId, meRef.current?.id) ? (t.unreadCount || 0) : (t.unreadCount || 0) + 1),
+                : (edited || isSameId(message?.senderId, meRef.current?.id) ? (t.unreadCount || 0) : (t.unreadCount || 0) + 1),
             }
           : t
       ));
@@ -1367,6 +1493,25 @@ const TeacherChat = () => {
         });
         return next;
       });
+    });
+
+    socket.on('thread-seen', ({ threadId }) => {
+      setThreads(prev => prev.map(t => (String(t._id) === String(threadId) && isSameId(t.lastSenderId, meRef.current?.id)
+        ? { ...t, lastMessageSeen: true, lastMessageDelivered: true }
+        : t)));
+    });
+
+    socket.on('message-delivered', ({ threadId, userId, deliveredAt }) => {
+      const myId = String(meRef.current?.id || '');
+      if (String(activeThreadIdRef.current) === String(threadId)) {
+        setMessages((prev) => prev.map((m) => {
+          if (String(m.senderId) !== myId) return m;
+          const list = Array.isArray(m.deliveredTo) ? m.deliveredTo : [];
+          if (list.some((d) => String(d?.userId) === String(userId))) return m;
+          return { ...m, deliveredTo: [...list, { userId, deliveredAt }] };
+        }));
+      }
+      setThreads((prev) => prev.map((t) => (String(t._id) === String(threadId) ? { ...t, lastMessageDelivered: true } : t)));
     });
 
     socket.on('message-seen', ({ threadId, userId }) => {
@@ -1670,6 +1815,9 @@ const TeacherChat = () => {
         setContacts(cachedContacts);
       }
     }
+    // Pre-select the class from the URL (/teacher/classes/5-a/...) when present.
+    const routeClass = window.location.pathname.match(/\/classes\/([^/]+)/i)?.[1];
+    setContactClass(routeClass ? decodeURIComponent(routeClass).toUpperCase() : 'ALL');
     setShowContacts(true);
   }, [me?.id]);
 
@@ -1690,6 +1838,7 @@ const TeacherChat = () => {
       createdAt: new Date().toISOString(),
       seenBy: [{ userId: me?.id, seenAt: new Date().toISOString() }],
       _optimistic: true,
+      _clientKey: optimisticId,
     };
     setMessages(prev => [...prev, optimistic]);
 
@@ -1721,7 +1870,7 @@ const TeacherChat = () => {
         });
       }).then(async (msg) => {
         const decrypted = await decryptForUI(msg);
-        setMessages(prev => prev.map(m => m._id === optimisticId ? decrypted : m));
+        setMessages(prev => prev.map(m => m._id === optimisticId ? { ...decrypted, _clientKey: optimisticId } : m));
       }).catch(() => {
         setMessages(prev => prev.filter(m => m._id !== optimisticId));
       });
@@ -1729,7 +1878,7 @@ const TeacherChat = () => {
 
       setThreads(prev => prev.map(t =>
         String(t._id) === activeThreadId
-        ? { ...t, lastMessage: sanitizePreviewText(text) || t.lastMessage, lastMessageAt: new Date().toISOString() }
+        ? { ...t, lastMessage: sanitizePreviewText(text) || t.lastMessage, lastMessageAt: new Date().toISOString(), lastSenderId: me?.id, lastMessageSeen: false, lastMessageDelivered: false }
         : t
     ));
 
@@ -1795,11 +1944,16 @@ const TeacherChat = () => {
   }, [editingMessageId, editDraft, activeThreadId, messages, me?.id, decryptForUI, cancelEditMessage]);
 
   // ── Typing indicators ─────────────────────────────────────────────────────
+  const lastTypingPingRef = useRef(0);
   const handleDraftChange = useCallback((val) => {
     setDraft(val);
     if (!activeThreadId || !socketRef.current) return;
-    if (!isTyping.current) {
+    // Re-announce every ~1.5s while typing: the other side hides the indicator
+    // after 3s without a ping, so a single start event let it vanish mid-sentence.
+    const now = Date.now();
+    if (!isTyping.current || now - (lastTypingPingRef.current || 0) > 1500) {
       isTyping.current = true;
+      lastTypingPingRef.current = now;
       socketRef.current.emit('typing-start', { threadId: activeThreadId });
     }
     clearTimeout(typingDebounce.current);
@@ -1819,11 +1973,25 @@ const TeacherChat = () => {
     });
   }, [threads, query]);
 
+  // Allocated-class chips ("5-A", …) built from the teacher's student contacts.
+  const contactClassKey = (c) => {
+    let grade = String(c?.grade || '').trim();
+    let section = String(c?.section || '').trim();
+    if (!grade) {
+      const m = String(c?.subtitle || '').match(/^Grade\s+(.+?)(?:\s+-\s+(.+))?$/i);
+      if (m) { grade = m[1].trim(); section = (m[2] || '').trim(); }
+    }
+    return grade ? `${grade}${section ? `-${section}` : ''}`.toUpperCase() : '';
+  };
+  const contactClasses = useMemo(() => {
+    const keys = new Set(contacts.map(contactClassKey).filter(Boolean));
+    return [...keys].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  }, [contacts]);
   const filteredContacts = useMemo(() => {
     const q = contactQuery.trim().toLowerCase();
-    if (!q) return contacts;
-    return contacts.filter(c => c.name.toLowerCase().includes(q) || c.subtitle?.toLowerCase().includes(q));
-  }, [contacts, contactQuery]);
+    return contacts.filter(c => (contactClass === 'ALL' || contactClassKey(c) === contactClass)
+      && (!q || c.name.toLowerCase().includes(q) || c.subtitle?.toLowerCase().includes(q)));
+  }, [contacts, contactQuery, contactClass]);
   const totalUnreadCount = useMemo(
     () =>
       (Array.isArray(threads) ? threads : []).reduce(
@@ -1922,7 +2090,7 @@ const TeacherChat = () => {
                 </button>
               </div>
             </div>
-            <div className="flex items-center gap-2 bg-[#f4f6fa] rounded-xl px-3 py-2 border border-transparent focus-within:border-blue-200">
+            <div className="flex items-center gap-2 bg-[#f4f6fa] rounded-full px-3 py-2 border border-transparent focus-within:border-blue-200">
               <Search className="h-3.5 w-3.5 text-gray-400 flex-shrink-0" />
               <input
                 value={query}
@@ -1944,7 +2112,7 @@ const TeacherChat = () => {
                 </button>
               </div>
               <div className="px-4 py-2 border-b">
-                <div className="flex items-center gap-2 bg-gray-100 rounded-lg px-3 py-1.5">
+                <div className="flex items-center gap-2 bg-gray-100 rounded-full px-3 py-1.5">
                   <Search className="h-3.5 w-3.5 text-gray-400" />
                   <input
                     autoFocus
@@ -1954,6 +2122,26 @@ const TeacherChat = () => {
                     className="bg-transparent outline-none text-xs flex-1 placeholder-gray-400"
                   />
                 </div>
+                {contactClasses.length > 0 && (
+                  <ChipScroller>
+                    {['ALL', ...contactClasses].map((key) => {
+                      const active = contactClass === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() => setContactClass(key)}
+                          className={`shrink-0 rounded-full border px-3 py-1 text-[11px] font-semibold transition ${active ? 'text-white' : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'}`}
+                          style={active ? { backgroundColor: theme.color, borderColor: theme.color } : {}}
+                        >
+                          {key === 'ALL' ? `All (${contacts.length})` : `Class ${key}`}
+                        </button>
+                      );
+                    })}
+                  </ChipScroller>
+                )}
                 {contactError && (
                   <p className="mt-2 text-[11px] text-red-600">{contactError}</p>
                 )}
@@ -1961,7 +2149,7 @@ const TeacherChat = () => {
               <div className="chat-scroll flex-1 overflow-y-auto">
                 {filteredContacts.length === 0 ? (
                   <div className="p-6 text-center text-sm text-gray-500">
-                    {contacts.length === 0 ? 'No students found' : 'No results'}
+                    {contacts.length === 0 ? 'No students found' : contactClass !== 'ALL' && !contactQuery.trim() ? `No students in Class ${contactClass}` : 'No results'}
                   </div>
                 ) : (
                   filteredContacts.map(c => (
@@ -2101,6 +2289,8 @@ const TeacherChat = () => {
                   thread={t}
                   isActive={String(t._id) === activeThreadId}
                   typingName={typingUsers[String(t._id)] || ''}
+                  myId={me?.id}
+                  presence={t.otherParticipant?.userId ? presenceByUser[String(t.otherParticipant.userId)] : undefined}
                   onClick={() => selectThread(String(t._id))}
                   theme={theme}
                 />
@@ -2271,8 +2461,12 @@ const TeacherChat = () => {
                       const currentTs = msg.createdAt || msg.ts;
                       const prevTs = index > 0 ? (visibleMessages[index - 1].createdAt || visibleMessages[index - 1].ts) : null;
                       const showDateSeparator = index === 0 || dayKey(currentTs) !== dayKey(prevTs);
+                      const nextMsg = visibleMessages[index + 1];
+                      const isLastInGroup = !nextMsg
+                        || !isSameId(nextMsg.senderId, msg.senderId)
+                        || dayKey(nextMsg.createdAt || nextMsg.ts) !== dayKey(currentTs);
                       return (
-                        <React.Fragment key={msg._id}>
+                        <React.Fragment key={msg._clientKey || msg._id}>
                           {showDateSeparator && (
                             <div className="flex justify-center my-3 relative z-[1]">
                               <span className="text-[12px] px-4 py-1 rounded-full bg-white text-[#0f172a] font-semibold shadow-sm">
@@ -2283,9 +2477,11 @@ const TeacherChat = () => {
                           <ChatMessage
                             msg={msg}
                             isMine={isSameId(msg.senderId, me?.id)}
+                            isLastInGroup={isLastInGroup}
                             myId={me?.id}
                             fallbackSenderName={activeThread?.otherParticipant?.name || ''}
                             showSenderLabel={isGroupActiveThread}
+                            recipientPresence={isGroupActiveThread ? undefined : (activeParticipantPresence || null)}
                             theme={theme}
                             canEdit={canEditOwnMessage(msg, me?.id)}
                             isEditing={String(editingMessageId) === String(msg._id)}

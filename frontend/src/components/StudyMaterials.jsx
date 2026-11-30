@@ -1,37 +1,42 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import AddOnsPortal from './AddOnsPortal';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   BookOpen,
-  Download,
   FileText,
   File,
   Image as ImageIcon,
   Paperclip,
   Loader,
   Search,
-  Filter,
-  Calendar,
-  User,
   ChevronDown,
+  ChevronRight,
+  ArrowLeft,
+  X,
   AlertCircle,
   GraduationCap,
-  NotebookPen,
   ArrowUpRight,
+  Download,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import FileTypeIcon, { fileKindOf, fileKindName } from './FileTypeIcon';
+import { motion as Motion } from 'framer-motion';
 
 const StudyMaterials = () => {
   const [materials, setMaterials] = useState([]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInputRef = useRef(null);
+  // Focus once the box has started sliding open.
+  useEffect(() => { if (searchOpen) searchInputRef.current?.focus(); }, [searchOpen]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedSubject, setSelectedSubject] = useState('all');
-  const [expandedMaterial, setExpandedMaterial] = useState(null);
+  const [selectedSubject, setSelectedSubject] = useState(null); // null = subject list
+  const [expandedChapter, setExpandedChapter] = useState(null);
+  const [expandedTopic, setExpandedTopic] = useState(null);
   const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000')
     .replace(/\/$/, '')
     .replace(/\/api$/, '');
   const STUDY_MATERIALS_ENDPOINT = `${API_BASE}/api/student/materials`;
-  const STUDY_MATERIALS_CACHE_TTL_MS = 2 * 60 * 1000;
+
 
   const token = localStorage.getItem('token');
 
@@ -45,25 +50,20 @@ const StudyMaterials = () => {
         return;
       }
 
-      const params = new URLSearchParams();
-      if (selectedSubject !== 'all') params.append('subject', selectedSubject);
-      if (searchQuery) params.append('search', searchQuery);
-
-      const url = `${STUDY_MATERIALS_ENDPOINT}?${params}`;
-      const response = await fetch(url, {
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      });
-
-      if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        throw new Error(payload?.message || payload?.error || 'Failed to fetch materials');
-      }
-
-      const data = await response.json();
-      setMaterials(data.materials || []);
+      const collected = [];
+      let page = 1;
+      let pages = 1;
+      do {
+        const response = await fetch(`${STUDY_MATERIALS_ENDPOINT}?page=${page}&limit=50`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.message || data.error || 'Could not load your materials');
+        collected.push(...(Array.isArray(data.materials) ? data.materials : []));
+        pages = Number(data.pages) || 1;
+        page += 1;
+      } while (page <= pages);
+      setMaterials(collected);
     } catch (err) {
       console.error('Failed to fetch materials:', err);
       setError(err.message);
@@ -71,7 +71,7 @@ const StudyMaterials = () => {
     } finally {
       setLoading(false);
     }
-  }, [searchQuery, selectedSubject, token, STUDY_MATERIALS_ENDPOINT]);
+  }, [token, STUDY_MATERIALS_ENDPOINT]);
 
   useEffect(() => {
     const debounceTimer = setTimeout(() => {
@@ -79,12 +79,6 @@ const StudyMaterials = () => {
     }, 300);
     return () => clearTimeout(debounceTimer);
   }, [fetchMaterials]);
-
-  const getFileIcon = (type) => {
-    if (type?.startsWith('image/')) return ImageIcon;
-    if (type === 'application/pdf') return FileText;
-    return File;
-  };
 
   const formatFileSize = (bytes) => {
     if (!bytes) return '';
@@ -130,312 +124,256 @@ const StudyMaterials = () => {
       : url;
   };
 
-  // Track when a student views a material
-  const trackMaterialView = async (materialId) => {
+  const trackMaterialActivity = async (materialId, action, details) => {
     try {
-      await fetch(`${API_BASE}/api/student/materials/${materialId}/view`, {
+      await fetch(`${STUDY_MATERIALS_ENDPOINT}/${materialId}/${action}`, {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ timeSpent: 0 })
+        body: JSON.stringify(details)
       });
     } catch (err) {
-      console.error('Error tracking view:', err);
+      console.error(`Error tracking material ${action}:`, err);
     }
   };
+  const trackMaterialView = (materialId) => trackMaterialActivity(materialId, 'view', { timeSpent: 0 });
 
-  // Get unique subjects for filter
-  const subjects = useMemo(() => {
-    const subjectSet = new Set();
+
+  const chapters = useMemo(() => {
+    const groups = new Map();
     materials.forEach((material) => {
-      if (material.subjectName) {
-        subjectSet.add(material.subjectName);
-      }
+      const subject = String(material.subjectName || 'Other subjects').trim();
+      const lessonTitle = String(material.chapterTitle || '').trim();
+      const topicTitle = String(material.topicTitle || '').trim();
+      const unitTitle = String(material.unitTitle || '').trim();
+      const unitNumber = material.unitNumber;
+      const unit = unitTitle || (unitNumber ? `Chapter ${unitNumber}` : '');
+      const chapter = unit || lessonTitle || 'General materials';
+      const topic = topicTitle && topicTitle.toLowerCase() !== chapter.toLowerCase()
+        ? topicTitle
+        : (lessonTitle && lessonTitle.toLowerCase() !== chapter.toLowerCase() ? lessonTitle : 'Chapter materials');
+      const key = `${subject.toLowerCase()}::${chapter.toLowerCase()}`;
+      if (!groups.has(key)) groups.set(key, { key, subject, chapter, unitNumber, topics: new Map(), fileCount: 0, teachers: new Set(), date: null });
+      const group = groups.get(key);
+      const teacher = material.teacherName || material.createdByName || 'Your teacher';
+      const date = material.publishedAt || material.createdAt;
+      if (!group.date || new Date(date) > new Date(group.date)) group.date = date;
+      group.teachers.add(teacher);
+      (material.attachments || []).forEach((attachment) => {
+        const attachmentKey = String(attachment.url || attachment._id || '').split(/[?#]/)[0];
+        if (!attachmentKey) return;
+        const topicKey = topic.toLowerCase();
+        if (!group.topics.has(topicKey)) group.topics.set(topicKey, { title: topic, attachments: [], seen: new Set() });
+        const topicGroup = group.topics.get(topicKey);
+        if (topicGroup.seen.has(attachmentKey)) return;
+        topicGroup.seen.add(attachmentKey);
+        topicGroup.attachments.push({ ...attachment, materialId: material._id, teacher, date });
+        group.fileCount += 1;
+      });
     });
-    return ['all', ...Array.from(subjectSet).sort()];
+    return Array.from(groups.values()).filter((group) => group.fileCount > 0);
   }, [materials]);
 
-  // Filter materials
-  const filteredMaterials = useMemo(() => {
-    return materials.filter((material) => {
-      const matchesSearch =
-        !searchQuery ||
-        material.title?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        material.message?.toLowerCase().includes(searchQuery.toLowerCase());
-
-      const matchesSubject =
-        selectedSubject === 'all' || material.subjectName === selectedSubject;
-
-      return matchesSearch && matchesSubject;
+  // One card per subject: chapter + file count and latest upload.
+  const subjects = useMemo(() => {
+    const map = new Map();
+    chapters.forEach((c) => {
+      const s = map.get(c.subject) || { name: c.subject, chapters: 0, files: 0, date: null };
+      s.chapters += 1; s.files += c.fileCount;
+      if (!s.date || new Date(c.date) > new Date(s.date)) s.date = c.date;
+      map.set(c.subject, s);
     });
-  }, [materials, searchQuery, selectedSubject]);
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [chapters]);
 
-  if (loading) {
-    return (
-      <div className="min-h-screen bg-slate-50 p-4 sm:p-6">
-        <div className="mx-auto max-w-7xl">
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-center justify-center py-12">
-              <div className="text-center">
-                <Loader className="mx-auto h-8 w-8 animate-spin text-indigo-600 mb-3" />
-                <p className="text-sm text-slate-500">Loading study materials...</p>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const filteredSubjects = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return subjects.filter((s) => !query || s.name.toLowerCase().includes(query));
+  }, [subjects, searchQuery]);
+
+  const closeSearch = () => { setSearchOpen(false); setSearchQuery(''); };
+
+  const openSubject = (name) => {
+    setSelectedSubject(name);
+    closeSearch();
+    setExpandedChapter(null);
+    setExpandedTopic(null);
+  };
+  const backToSubjects = () => openSubject(null);
+
+  const toneFor = (subject) => {
+    const palette = [
+      { strip: 'from-violet-500 to-indigo-500', tile: 'bg-violet-50 text-violet-600', badge: 'bg-violet-700' },
+      { strip: 'from-emerald-500 to-teal-500', tile: 'bg-emerald-50 text-emerald-700', badge: 'bg-emerald-700' },
+      { strip: 'from-sky-500 to-blue-500', tile: 'bg-sky-50 text-sky-700', badge: 'bg-sky-700' },
+      { strip: 'from-amber-400 to-orange-500', tile: 'bg-amber-50 text-amber-700', badge: 'bg-amber-700' },
+    ];
+    return palette[Array.from(subject).reduce((sum, letter) => sum + letter.charCodeAt(0), 0) % palette.length];
+  };
+
+  const filteredChapters = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    const chapterNumber = (chapter) => chapter.unitNumber ?? Number(chapter.chapter.match(/^chapter\s+(\d+)/i)?.[1] || 0);
+    let lastNumber = 0;
+    return chapters.filter((chapter) => chapter.subject === selectedSubject)
+      .sort((a, b) => (chapterNumber(a) || Infinity) - (chapterNumber(b) || Infinity)
+        || a.chapter.localeCompare(b.chapter, undefined, { numeric: true }))
+      .map((chapter) => {
+        const number = chapterNumber(chapter) || lastNumber + 1;
+        lastNumber = number;
+        return { ...chapter, number };
+      })
+      .filter((chapter) => !query || [chapter.chapter, chapter.subject, ...chapter.topics.keys(), ...chapter.teachers]
+        .join(' ').toLowerCase().includes(query));
+  }, [chapters, searchQuery, selectedSubject]);
+
+  // Real file kind (PDF, Word document, Excel sheet, Slides, Image, …).
+  const attachmentLabel = (attachment) => fileKindName(fileKindOf(attachment));
 
   return (
-    <div className="min-h-screen bg-[radial-gradient(circle_at_top_left,_rgba(14,165,233,0.10),_transparent_28%),radial-gradient(circle_at_top_right,_rgba(249,115,22,0.10),_transparent_24%),linear-gradient(180deg,_#f8fafc_0%,_#eef4ff_100%)] p-4 sm:p-6">
-      <div className="mx-auto max-w-7xl space-y-5">
-        <section className="rounded-[28px] border border-slate-200/80 bg-white shadow-[0_18px_50px_-38px_rgba(15,23,42,0.35)]">
-          <div className="border-b border-slate-200 bg-slate-50/80 px-5 py-4 sm:px-6">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
-              <div className="relative flex-1">
-                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Search materials by title or content..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full rounded-2xl border border-slate-300 bg-white py-3 pl-10 pr-4 text-sm text-slate-700 shadow-sm outline-none transition focus:border-sky-400 focus:ring-4 focus:ring-sky-100"
-                />
-              </div>
-
-              <div className="relative lg:w-72">
-                <Filter className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-                <select
-                  value={selectedSubject}
-                  onChange={(e) => setSelectedSubject(e.target.value)}
-                  className="w-full appearance-none rounded-2xl border border-slate-300 bg-white py-3 pl-10 pr-10 text-sm font-medium text-slate-700 shadow-sm outline-none transition focus:border-sky-400 focus:ring-4 focus:ring-sky-100"
-                >
-                  {subjects.map((subject) => (
-                    <option key={subject} value={subject}>
-                      {subject === 'all' ? 'All Subjects' : subject}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              </div>
-            </div>
-
-            {(searchQuery || selectedSubject !== 'all') && (
-              <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-slate-600">
-                <span className="font-medium">
-                  Showing {filteredMaterials.length} of {materials.length} materials
-                </span>
-                {searchQuery && (
-                  <span className="rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-700">
-                    Search: {searchQuery}
-                  </span>
-                )}
-                {selectedSubject !== 'all' && (
-                  <span className="rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">
-                    Subject: {selectedSubject}
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {error && (
-            <div className="border-b border-red-200 bg-red-50 px-5 py-3 text-sm text-red-700 sm:px-6">
-              <div className="flex items-center gap-2">
-                <AlertCircle className="h-4 w-4" />
-                {error}
-              </div>
-            </div>
-          )}
-
-          {filteredMaterials.length > 0 && (
-            <div className="p-4 sm:p-6">
-              <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-                {filteredMaterials.map((material) => {
-                  const attachments = Array.isArray(material.attachments)
-                    ? material.attachments
-                    : [];
-                  const isExpanded = expandedMaterial === material._id;
-
-                  return (
-                    <article
-                      key={material._id}
-                      className="group rounded-[24px] border border-slate-200 bg-white p-5 shadow-sm transition hover:-translate-y-0.5 hover:border-sky-200 hover:shadow-[0_20px_45px_-35px_rgba(14,165,233,0.45)]"
-                    >
-                      <div className="flex items-start justify-between gap-4">
-                        <div className="min-w-0 flex-1">
-                          <div className="mb-3 flex flex-wrap items-center gap-2">
-                            {material.subjectName && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-3 py-1 text-xs font-semibold text-sky-700">
-                                <GraduationCap className="h-3 w-3" />
-                                {material.subjectName}
-                              </span>
-                            )}
-                            {material.typeLabel && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-3 py-1 text-xs font-semibold text-violet-700">
-                                <NotebookPen className="h-3 w-3" />
-                                {material.typeLabel}
-                              </span>
-                            )}
-                            {material.priority && (
-                              <span
-                                className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${
-                                  material.priority === 'high'
-                                    ? 'border border-red-200 bg-red-50 text-red-700'
-                                    : material.priority === 'medium'
-                                      ? 'border border-amber-200 bg-amber-50 text-amber-700'
-                                      : 'border border-emerald-200 bg-emerald-50 text-emerald-700'
-                                }`}
-                              >
-                                {material.priority}
-                              </span>
-                            )}
-                          </div>
-
-                          <h3 className="flex items-start gap-3 text-lg font-semibold leading-tight text-slate-900">
-                            <span className="mt-0.5 rounded-xl bg-slate-100 p-2 text-sky-600">
-                              <FileText className="h-4 w-4" />
-                            </span>
-                            <span className="min-w-0">{material.title}</span>
-                          </h3>
-                        </div>
-
-                        <div className="shrink-0 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-right">
-                          <p className="text-lg font-bold text-slate-900">{attachments.length}</p>
-                          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-slate-500">Files</p>
-                        </div>
-                      </div>
-
-                      <p className="mt-4 text-sm leading-7 text-slate-600">
-                        {material.message || 'No description added by the teacher.'}
-                      </p>
-
-                      <div className="mt-5 grid grid-cols-1 gap-3 text-xs text-slate-500 sm:grid-cols-3">
-                        <div className="rounded-2xl bg-slate-50 px-3 py-3">
-                          <div className="flex items-center gap-2 font-medium text-slate-700">
-                            <User className="h-3.5 w-3.5 text-slate-400" />
-                            Teacher
-                          </div>
-                          <p className="mt-1 truncate">{material.createdByName || 'Teacher'}</p>
-                        </div>
-                        <div className="rounded-2xl bg-slate-50 px-3 py-3">
-                          <div className="flex items-center gap-2 font-medium text-slate-700">
-                            <Calendar className="h-3.5 w-3.5 text-slate-400" />
-                            Shared On
-                          </div>
-                          <p className="mt-1">{formatDate(material.createdAt)}</p>
-                        </div>
-                        <div className="rounded-2xl bg-slate-50 px-3 py-3">
-                          <div className="flex items-center gap-2 font-medium text-slate-700">
-                            <BookOpen className="h-3.5 w-3.5 text-slate-400" />
-                            Class
-                          </div>
-                          <p className="mt-1">
-                            {material.className || 'Class'}
-                            {material.sectionName ? ` - ${material.sectionName}` : ''}
-                          </p>
-                        </div>
-                      </div>
-
-                      {attachments.length > 0 && (
-                        <div className="mt-5 border-t border-slate-100 pt-4">
-                          <button
-                            onClick={() => {
-                              if (!isExpanded) {
-                                trackMaterialView(material._id);
-                              }
-                              setExpandedMaterial(isExpanded ? null : material._id);
-                            }}
-                            className="inline-flex items-center gap-2 rounded-full border border-sky-200 bg-sky-50 px-4 py-2 text-sm font-semibold text-sky-700 transition hover:bg-sky-100"
-                          >
-                            <Paperclip className="h-4 w-4" />
-                            {isExpanded ? 'Hide Attachments' : 'Open Attachments'}
-                            <span className="rounded-full bg-white px-2 py-0.5 text-xs text-sky-700">
-                              {attachments.length}
-                            </span>
-                            <ChevronDown className={`h-4 w-4 transition-transform ${isExpanded ? 'rotate-180' : ''}`} />
-                          </button>
-
-                          {isExpanded && (
-                            <div className="mt-4 grid grid-cols-1 gap-3">
-                              {attachments.map((attachment, idx) => {
-                                const FileIcon = getFileIcon(attachment?.type);
-                                const openUrl = getAttachmentOpenUrl(attachment);
-                                const attachmentBody = (
-                                  <>
-                                    <div className="rounded-xl bg-white p-2 shadow-sm">
-                                      <FileIcon className="h-5 w-5 text-sky-600" />
-                                    </div>
-                                    <div className="min-w-0 flex-1">
-                                      <p className="truncate text-sm font-semibold text-slate-900">
-                                        {attachment?.name || `File ${idx + 1}`}
-                                      </p>
-                                      <p className="mt-0.5 text-xs text-slate-500">
-                                        {openUrl
-                                          ? (formatFileSize(attachment?.size) || 'Open attachment')
-                                          : 'Unavailable — ask your teacher to upload this file again'}
-                                      </p>
-                                    </div>
-                                    <div className={`inline-flex items-center gap-1 rounded-full bg-white px-3 py-1.5 text-xs font-semibold shadow-sm ${openUrl ? 'text-slate-700' : 'text-slate-400'}`}>
-                                      {openUrl ? 'Open' : 'Unavailable'}
-                                      {openUrl && <ArrowUpRight className="h-3.5 w-3.5" />}
-                                    </div>
-                                  </>
-                                );
-
-                                return openUrl ? (
-                                  <a
-                                    key={attachment?._id || attachment?.url || idx}
-                                    href={openUrl}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    onClick={() => trackMaterialView(material._id)}
-                                    className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 transition hover:border-sky-200 hover:bg-sky-50"
-                                  >
-                                    {attachmentBody}
-                                  </a>
-                                ) : (
-                                  <div
-                                    key={attachment?._id || attachment?.url || idx}
-                                    className="flex items-center gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3"
-                                  >
-                                    {attachmentBody}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {filteredMaterials.length > 0 && (
-            <div className="border-t border-slate-200 bg-slate-50 px-5 py-3 text-sm text-slate-600 sm:px-6">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <span>
-                  Showing {filteredMaterials.length} material{filteredMaterials.length !== 1 ? 's' : ''} from {materials.length} total
-                </span>
-                <button
-                  onClick={() => fetchMaterials({ forceRefresh: true })}
-                  className="font-semibold text-sky-700 transition hover:text-sky-800"
-                >
-                  Refresh materials
-                </button>
-              </div>
-            </div>
-          )}
-        </section>
-        <AddOnsPortal />
+    <main className="m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-[#f8f9fd] p-4 text-slate-900 shadow-sm sm:rounded-3xl sm:px-5">
+      <div className="mb-5 flex shrink-0 items-center gap-3">
+        {selectedSubject && (
+          <button type="button" onClick={backToSubjects} className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-sm hover:bg-slate-50">
+            <ArrowLeft size={14} /> All subjects
+          </button>
+        )}
+        <div className={`min-w-0 flex-1 ${searchOpen ? 'hidden sm:block' : ''}`}>
+          <h1 className="truncate text-xl font-bold tracking-tight sm:text-2xl">{selectedSubject || 'Study Materials'}</h1>
+          {/* {!selectedSubject && <p className="mt-0.5 text-sm text-slate-500">Choose a subject to see the materials your teachers shared.</p>} */}
+        </div>
+        <div className={`ml-auto flex items-center gap-2 ${searchOpen ? 'flex-1 sm:flex-none' : ''}`}>
+          <label aria-hidden={!searchOpen} className={`relative block overflow-hidden p-0.5 transition-all duration-300 ease-out ${searchOpen ? 'w-full max-w-72 opacity-100 sm:w-72' : 'w-0 max-w-0 opacity-0'}`}>
+              <span className="sr-only">{selectedSubject ? 'Search chapters, topics, or teachers' : 'Search subjects'}</span>
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input ref={searchInputRef} tabIndex={searchOpen ? 0 : -1} value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') closeSearch(); }} placeholder={selectedSubject ? 'Search chapters or topics' : 'Search subject'} className="w-full rounded-full border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm shadow-sm focus:outline-none focus:ring-2 focus:ring-violet-400" />
+            </label>
+          <button type="button" onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))} aria-label={searchOpen ? 'Close search' : 'Open search'} title={searchOpen ? 'Close search' : 'Search'} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50 hover:text-slate-900">
+            <Motion.span key={searchOpen ? 'x' : 's'} initial={{ rotate: -90, scale: 0.6, opacity: 0 }} animate={{ rotate: 0, scale: 1, opacity: 1 }} transition={{ duration: 0.2 }} className="flex">{searchOpen ? <X size={16} /> : <Search size={16} />}</Motion.span>
+          </button>
+        </div>
       </div>
-    </div>
+      {error && <div role="alert" className="mb-4 flex items-center gap-2 rounded-lg bg-red-50 p-3 text-sm text-red-700"><AlertCircle size={16} />{error}<button type="button" onClick={fetchMaterials} className="ml-auto shrink-0 font-semibold underline">Try again</button></div>}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-2 pb-2 custom-scrollbar" role="region" aria-label="Chapter materials" tabIndex={0}>
+      {loading ? <div role="status" className="flex items-center justify-center gap-2 py-16 text-sm text-slate-500"><Loader className="h-5 w-5 animate-spin" />Loading your materials...</div> : !selectedSubject ? (
+        filteredSubjects.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+            <BookOpen className="mx-auto mb-3 h-8 w-8 text-violet-400" />
+            <h2 className="font-semibold">{subjects.length ? 'No subjects match your search' : 'No materials shared yet'}</h2>
+            <p className="mt-1 text-sm text-slate-500">{subjects.length ? 'Try another subject name.' : 'Files from your teacher will appear here when they are shared.'}</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            {filteredSubjects.map((subject) => {
+              const tone = toneFor(subject.name);
+              return (
+                <button key={subject.name} type="button" onClick={() => openSubject(subject.name)} className="group overflow-hidden rounded-2xl border border-slate-200/80 bg-white text-left shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-indigo-950/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600">
+                  <div className={`h-1 bg-gradient-to-r ${tone.strip}`} />
+                  <div className="flex items-center gap-3 p-4">
+                    <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full ${tone.badge} text-white shadow-sm`}><GraduationCap size={22} /></div>
+                    <div className="min-w-0 flex-1">
+                      <h2 className="truncate text-base font-bold">{subject.name}</h2>
+                      <p className="mt-0.5 text-xs text-slate-500">{subject.chapters} chapter{subject.chapters === 1 ? '' : 's'} · {subject.files} file{subject.files === 1 ? '' : 's'}</p>
+                      <p className="mt-0.5 text-[11px] text-slate-400">Last updated {formatDate(subject.date)}</p>
+                    </div>
+                    <ChevronRight size={18} className="shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-indigo-600" />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )
+      ) : filteredChapters.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-slate-300 bg-white p-10 text-center">
+          <BookOpen className="mx-auto mb-3 h-8 w-8 text-violet-400" />
+          <h2 className="font-semibold">No chapters match your search</h2>
+          <p className="mt-1 text-sm text-slate-500">Try another chapter, topic, or teacher name.</p>
+        </div>
+      ) : (
+        <>
+          <p className="mb-3 text-xs font-medium text-slate-500">{filteredChapters.length} chapter{filteredChapters.length === 1 ? '' : 's'}</p>
+          <div className="grid grid-cols-1 items-start gap-4">
+            {filteredChapters.map((chapter) => {
+              const expanded = expandedChapter === chapter.key;
+              const tone = toneFor(chapter.subject);
+              const chapterPanelId = `chapter-materials-${encodeURIComponent(chapter.key)}`;
+              return (
+                <article key={chapter.key} className="group overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-lg hover:shadow-indigo-950/5">
+                  <div className={`h-1 bg-gradient-to-r ${tone.strip}`} />
+                  <h2>
+                    <button type="button" aria-expanded={expanded} aria-controls={expanded ? chapterPanelId : undefined} onClick={() => { setExpandedChapter(expanded ? null : chapter.key); setExpandedTopic(null); }} className="flex w-full flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-left hover:bg-indigo-50/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-600">
+                      <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${tone.badge} text-sm font-bold text-white shadow-sm`} aria-label={`Chapter ${chapter.number}`}>{chapter.number}</span>
+                      <span className="min-w-0 flex-1 break-words text-sm font-bold">{chapter.chapter}</span>
+                      <span className="text-xs font-medium text-slate-500">{chapter.topics.size} {chapter.topics.size === 1 ? 'topic' : 'topics'}</span>
+                      <ChevronDown size={16} aria-hidden="true" className={`text-indigo-700 ${expanded ? 'rotate-180' : ''}`} />
+                    </button>
+                  </h2>
+                  {expanded && <div id={chapterPanelId} className="space-y-2 border-t border-indigo-100 bg-indigo-50/30 p-3">
+                    {Array.from(chapter.topics.values()).map((topic, topicIndex) => {
+                      const topicOpen = expandedTopic === topic.title;
+                      const topicPanelId = `${chapterPanelId}-topic-${topicIndex + 1}`;
+                      return (
+                        <section key={topic.title} className="overflow-hidden rounded-xl border border-indigo-100 bg-white">
+                          <h3>
+                            <button
+                              type="button"
+                              aria-expanded={topicOpen}
+                              aria-controls={topicOpen ? topicPanelId : undefined}
+                              onClick={() => {
+                                setExpandedTopic(topicOpen ? null : topic.title);
+                                if (!topicOpen) new Set(topic.attachments.map((item) => item.materialId)).forEach(trackMaterialView);
+                              }}
+                              className="flex w-full items-center gap-3 px-3 py-3 text-left text-sm font-bold hover:bg-indigo-50/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-600"
+                            >
+                              <span className="min-w-0 flex-1 break-words">{chapter.number}.{topicIndex + 1} {topic.title}</span>
+                              <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-slate-500"><Paperclip size={14} />{topic.attachments.length} {topic.attachments.length === 1 ? 'file' : 'files'}</span>
+                              <ChevronDown size={16} aria-hidden="true" className={`shrink-0 text-indigo-700 ${topicOpen ? 'rotate-180' : ''}`} />
+                            </button>
+                          </h3>
+                          {topicOpen && <div id={topicPanelId} className="space-y-2 border-t border-indigo-100 bg-slate-50 p-3">
+                            {topic.attachments.map((attachment, index) => {
+                              const label = attachmentLabel(attachment);
+                              const kind = fileKindOf(attachment);
+                              const url = getAttachmentOpenUrl(attachment);
+                              const downloadUrl = getSafeAttachmentUrl(attachment.downloadUrl) || getSafeAttachmentUrl(attachment.url);
+                              return (
+                                <div key={attachment.url || index} className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-3">
+                                  {/* real file-type icon: red PDF, blue Word, green Excel, orange Slides… */}
+                                  <FileTypeIcon kind={kind} size={40} />
+                                  <div className="min-w-0 flex-1">
+                                    {/* the file name itself opens the file (no separate Open button) */}
+                                    {url ? (
+                                      <a href={url} target="_blank" rel="noopener noreferrer" onClick={() => trackMaterialView(attachment.materialId)} title="Open file" className="text-sm font-semibold text-violet-700 underline decoration-violet-300 decoration-2 underline-offset-4 transition hover:text-violet-900 hover:decoration-violet-700">
+                                        {label} {index + 1}
+                                      </a>
+                                    ) : (
+                                      <p className="text-sm font-semibold">{label} {index + 1} <span className="text-xs font-normal text-slate-500">(unavailable)</span></p>
+                                    )}
+                                    <p className="mt-0.5 text-xs text-slate-600">Posted by: {attachment.teacher} &middot; {formatDate(attachment.date)}{attachment.size ? ` / ${formatFileSize(attachment.size)}` : ''}</p>
+                                  </div>
+                                  {downloadUrl && (
+                                    <a href={downloadUrl} download={attachment.name || true} target="_blank" rel="noopener noreferrer" onClick={() => trackMaterialActivity(attachment.materialId, 'download', { attachmentName: attachment.name || label })} className="inline-flex items-center gap-1 rounded-full bg-violet-700 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-violet-800">
+                                      <Download size={13} /> Download
+                                    </a>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>}
+                        </section>
+                      );
+                    })}
+                  </div>}
+                </article>
+              );
+            })}
+          </div>
+        </>
+      )}
+      </div>
+    </main>
   );
 };
 

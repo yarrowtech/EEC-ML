@@ -1,10 +1,11 @@
+import { groupLessonsByUnit } from '../teachers/components/lesson-plan-builder/chapterGroups';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import {
-  AlertCircle, ArrowLeft, ArrowRight, BookOpen, ChevronDown, ChevronRight, CheckCircle2,
+  AlertCircle, ArrowLeft, ArrowRight, BookOpen, ChevronRight, CheckCircle2,
   FlaskConical, Globe, Sparkles, Users, CalendarDays,
   Layers, Languages, Landmark, Leaf, Calculator, Palette, Music2,
-  Search, Flag, Smile, List, Clock, FolderOpen,
+  Search, Flag, Smile, List, Clock, FolderOpen, PlayCircle,
 } from 'lucide-react';
 import AILearningCoursesReference from './AILearningCoursesReference';
 import AILearningPracticePaperPage from './AILearningPracticePaperPage';
@@ -93,11 +94,14 @@ const DEFAULT_STYLE = CARD_STYLES[4]; // amber — fallback while a subject's gr
 // Chapter status tiers for the "chapters overview" page — a chapter's
 // position in the list plus its own progress decide which tier it lands in
 // (see chapterStats in SubjectTopicsView). Purely presentational.
+// Left accent colour for each lesson card, cycled
+const LESSON_ACCENTS = ['border-l-indigo-500', 'border-l-emerald-500', 'border-l-amber-500', 'border-l-rose-500', 'border-l-sky-500', 'border-l-violet-500'];
+
 const CHAPTER_STATUS_META = {
-  completed: { chip: 'bg-emerald-50 text-emerald-700', label: 'Completed', tile: 'bg-emerald-50 text-emerald-700', bar: 'bg-emerald-500' },
-  'almost-done': { chip: 'bg-violet-50 text-violet-700', label: 'Almost Done', tile: 'bg-violet-50 text-violet-700', bar: 'bg-violet-500' },
-  'in-progress': { chip: 'bg-amber-50 text-amber-700', label: 'In Progress', tile: 'bg-violet-50 text-violet-700', bar: 'bg-amber-500' },
-  ready: { chip: 'bg-violet-50 text-violet-700', label: 'Ready to Start', tile: 'bg-violet-50 text-violet-700', bar: 'bg-violet-500' },
+  completed: { chip: 'bg-emerald-600 text-white', label: 'Done', tile: 'bg-emerald-50 text-emerald-700', bar: 'bg-emerald-500' },
+  'almost-done': { chip: 'bg-violet-50 text-violet-700', label: 'Almost done', tile: 'bg-violet-50 text-violet-700', bar: 'bg-violet-500' },
+  'in-progress': { chip: 'bg-amber-50 text-amber-700', label: 'In progress', tile: 'bg-violet-50 text-violet-700', bar: 'bg-amber-500' },
+  ready: { chip: 'bg-slate-100 text-slate-600', label: 'Not started', tile: 'bg-violet-50 text-violet-700', bar: 'bg-violet-500' },
   'up-next': { chip: 'bg-slate-100 text-slate-500', label: 'Up Next', tile: 'bg-slate-100 text-slate-400', bar: 'bg-slate-300' },
   upcoming: { chip: 'bg-slate-100 text-slate-500', label: 'Upcoming', tile: 'bg-slate-100 text-slate-400', bar: 'bg-slate-300' },
 };
@@ -111,12 +115,30 @@ const GLASS_HOVER = 'transition-all duration-200 hover:-translate-y-0.5 hover:sh
 
 const normalize = (value) => String(value || '').trim().toLowerCase();
 
+const getSubjectCompletion = (subject) => {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem(`smart-learning-progress-${subject.key}`) || '{}') || {};
+  } catch {
+    // Missing or unavailable saved progress starts at zero.
+  }
+  let total = 0;
+  let completed = 0;
+  (subject.chapters || []).forEach((chapter) => {
+    (chapter.topics || []).forEach((topic) => {
+      const subtopics = [...new Set((topic.subtopics || []).map((item) => typeof item === 'string' ? item : item?.title).filter(Boolean))];
+      const done = Array.isArray(saved) ? (saved.includes(topic.title) ? subtopics : []) : saved[topic.title];
+      total += subtopics.length;
+      completed += subtopics.filter((item) => Array.isArray(done) && done.includes(item)).length;
+    });
+  });
+  return total ? Math.round(completed / total * 100) : 0;
+};
+
 const SubjectTopicsView = ({ subject, onBack, style = DEFAULT_STYLE }) => {
   const SubjectIcon = style.icon;
   const navigate = useNavigate();
-  const { profile, smartLearningReminders = [] } = useStudentDashboard();
-  const firstName = String(profile?.name || '').trim().split(/\s+/)[0] || '';
-  const [openChapterIndex, setOpenChapterIndex] = useState(-1);
+  const { profile } = useStudentDashboard();
   const [completedSubtopics, setCompletedSubtopics] = useState({});
   const [isProgressLoaded, setIsProgressLoaded] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -124,7 +146,7 @@ const SubjectTopicsView = ({ subject, onBack, style = DEFAULT_STYLE }) => {
   const topics = useMemo(() => Array.isArray(subject?.topics) ? subject.topics : [], [subject]);
   const chapters = useMemo(() => {
     const sourceChapters = Array.isArray(subject?.chapters) ? subject.chapters : [];
-    if (sourceChapters.length > 0) {
+    if (Array.isArray(subject?.chapters)) {
       return sourceChapters.map((chapter) => ({
         ...chapter,
         topics: (Array.isArray(chapter?.topics) ? chapter.topics : []).map((topic) => ({
@@ -193,11 +215,6 @@ const SubjectTopicsView = ({ subject, onBack, style = DEFAULT_STYLE }) => {
     return chapterTopics.length > 0 && chapterTopics.every((topic) => topicProgress[topic.title]?.percentage === 100);
   }).length;
 
-  // Find the next incomplete topic to continue from
-  const nextIncompleteTopic = useMemo(() => {
-    return topics.find(topic => topicProgress[topic.title]?.percentage < 100);
-  }, [topics, topicProgress]);
-
   // "Your class" is a placeholder the allocated-subjects fetch falls back to
   // when the timetable didn't supply a real class/section label — not
   // worth surfacing as if it were one.
@@ -247,6 +264,31 @@ const SubjectTopicsView = ({ subject, onBack, style = DEFAULT_STYLE }) => {
       };
     });
   }, [chapters, topicProgress]);
+
+  // What a student will find in each lesson — shown as plain-language chips.
+  const contentsOf = (chapter) => {
+    const titles = new Set((chapter.topics || []).map((t) => normalize(t.title)));
+    const subjectTopics = (Array.isArray(subject?.topics) ? subject.topics : []).filter((t) => titles.has(normalize(t.title)));
+    const files = (Array.isArray(chapter.currentAttachments) ? chapter.currentAttachments : Array.isArray(chapter.uploads) ? chapter.uploads : []).length;
+    const practice = subjectTopics.reduce((n, t) => n + (Array.isArray(t.tryoutSections) ? t.tryoutSections.length : 0), 0);
+    const labs = subjectTopics.reduce((n, t) => n + (Array.isArray(t.labExperiments) ? t.labExperiments.length : 0), 0);
+    return { files, practice, labs };
+  };
+  const ContentsChips = ({ chapter }) => {
+    const { labs } = contentsOf(chapter);
+    if (!labs) return null;
+    const chip = 'inline-flex items-center gap-1 rounded-full bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200';
+    return (
+      <div className="flex flex-wrap gap-1.5" aria-label="What's inside">
+        {labs > 0 && <span className={chip}><FlaskConical size={12} className="text-emerald-500" /> {labs} lab experiment{labs === 1 ? '' : 's'}</span>}
+      </div>
+    );
+  };
+  // The one lesson to do next: the first unfinished lesson (in progress first).
+  const nextEntry = chapterStats.find((c) => c.firstTopic && (c.status === 'in-progress' || c.status === 'almost-done'))
+    || chapterStats.find((c) => c.firstTopic && c.status !== 'completed')
+    || null;
+  const allDone = chapterStats.length > 0 && chapterStats.every((c) => c.status === 'completed');
 
   const inProgressChapterCount = chapterStats.filter((c) => c.status === 'in-progress' || c.status === 'almost-done').length;
 
@@ -299,6 +341,10 @@ const SubjectTopicsView = ({ subject, onBack, style = DEFAULT_STYLE }) => {
   // Save completed subtopics to localStorage whenever it changes
   useEffect(() => {
     if (!isProgressLoaded) return;
+    // After a refresh the subject's topics arrive a moment later. Saving before
+    // then would filter every saved lesson out as "unknown" and wipe the
+    // student's "Mark as done" progress — so wait until the topics are known.
+    if (!topics.length) return;
     const storageKey = `smart-learning-progress-${subject.key}`;
     try {
       localStorage.setItem(storageKey, JSON.stringify(normalizedCompletedSubtopics));
@@ -306,32 +352,18 @@ const SubjectTopicsView = ({ subject, onBack, style = DEFAULT_STYLE }) => {
       // Storage full/unavailable (private mode, quota exceeded) — progress
       // tracking is best-effort and must not crash the page.
     }
-  }, [isProgressLoaded, normalizedCompletedSubtopics, subject.key]);
+  }, [isProgressLoaded, normalizedCompletedSubtopics, subject.key, topics.length]);
 
-  const toggleSubtopicCompletion = (topicTitle, subtopic) => {
-    setCompletedSubtopics(prev => {
-      const topicSubtopics = prev[topicTitle] || [];
-      const isCompleted = topicSubtopics.includes(subtopic);
-
-      if (isCompleted) {
-        // Remove from completed
-        return {
-          ...prev,
-          [topicTitle]: topicSubtopics.filter(s => s !== subtopic)
-        };
-      } else {
-        // Add to completed
-        return {
-          ...prev,
-          [topicTitle]: [...topicSubtopics, subtopic]
-        };
-      }
+  const setChapterCompletion = (chapter, checked) => {
+    setCompletedSubtopics((previous) => {
+      const next = { ...previous };
+      (chapter.topics || []).forEach((topic) => {
+        next[topic.title] = checked ? [...new Set(topic.subtopics || [])] : [];
+      });
+      return next;
     });
   };
 
-  const teacherName = Array.from(subject?.teacherNames || [])[0] || '';
-  const moodLead = firstName ? `Keep going, ${firstName}!` : 'Keep going!';
-  const moodTrail = progress === 0 ? 'Ready to dive in?' : progress === 100 ? 'Subject complete!' : `You're ${progress}% through.`;
 
   const openTopic = (topic) => {
     if (!topic?.title) return;
@@ -342,14 +374,14 @@ const SubjectTopicsView = ({ subject, onBack, style = DEFAULT_STYLE }) => {
   };
 
   return (
-    <div className="space-y-5" style={SUBJECT_CARD_FONT}>
+    <div className="space-y-3 sm:space-y-5" style={SUBJECT_CARD_FONT}>
       <div className="flex items-center justify-between gap-3">
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 shadow-sm transition hover:border-violet-300 hover:text-violet-700"
+          className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 shadow-sm transition hover:border-violet-300 hover:text-violet-700"
         >
-          <ArrowLeft size={14} /> Back to Subjects
+          <ArrowLeft size={14} /> Back
         </button>
         {profile?.academicYear && (
           <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-slate-400">
@@ -358,101 +390,157 @@ const SubjectTopicsView = ({ subject, onBack, style = DEFAULT_STYLE }) => {
         )}
       </div>
 
-      <header className="relative overflow-hidden rounded-2xl border border-violet-100 bg-gradient-to-r from-white via-white to-violet-50/60 px-5 py-4 shadow-sm sm:px-6">
-        <div aria-hidden="true" className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-violet-200/25 blur-3xl" />
-        <div className="relative z-10 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-xl font-extrabold leading-none tracking-tight text-slate-900 sm:text-2xl">{subject.title} Chapters</h1>
-              <span className="inline-flex items-center gap-1 rounded-full bg-violet-600 px-2.5 py-0.5 text-[11px] font-bold text-white shadow-sm">
-                <CheckCircle2 size={12} /> PUBLISHED
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-0.5 text-[11px] font-bold text-violet-700">
-                <BookOpen size={12} /> {chapters.length} Unit{chapters.length === 1 ? '' : 's'}
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 sm:text-sm">Choose a chapter to open its topics, materials, and lesson content.</p>
-          </div>
-
-          {chapters.length > 0 && (
-            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/80 bg-white/90 px-3.5 py-2 shadow-sm">
-              <div className="flex items-center gap-2.5 border-r border-slate-200/80 pr-3">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-violet-100 bg-violet-50 text-violet-600"><Flag size={15} /></div>
-                <div>
-                  <div className="flex items-baseline gap-1"><span className="text-base font-black leading-none text-slate-900">{completedChapterCount}/{chapters.length}</span><span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Chapters</span></div>
-                  <div className="mt-1 flex items-center gap-1.5"><div className="h-1.5 w-14 overflow-hidden rounded-full bg-slate-100"><div className="h-1.5 rounded-full bg-violet-600 transition-all" style={{ width: `${progress}%` }} /></div><span className="text-[10px] font-semibold text-violet-700">{progress}%</span></div>
-                </div>
+      <header className="relative overflow-hidden px-4 py-3 sm:px-6 sm:py-4">
+        <div aria-hidden="true" className="pointer-events-none absolute -right-16 -top-16 h-48 w-48" />
+        {/* Title on the left, chapters done on the right, full-width progress below. */}
+        <div className="relative z-10 space-y-2.5">
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="min-w-0 text-lg font-extrabold leading-tight tracking-tight text-slate-900 sm:text-2xl">{subject.title} Chapters</h1>
+            {chapters.length > 0 && (
+              <div className="flex shrink-0 items-center gap-2">
+                {/* <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-violet-100 bg-violet-50 text-violet-600"><Flag size={15} /></span> */}
+                <span className="flex items-baseline gap-1">
+                  <span className="text-base font-black leading-none text-slate-900">{completedChapterCount}/{chapters.length}</span>
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">Chapters</span>
+                </span>
               </div>
-              <div className="flex items-center gap-2 text-xs text-slate-700"><span className="flex h-5 w-5 items-center justify-center rounded-full bg-amber-100 text-[11px] text-amber-600">😊</span><strong className="font-semibold">{moodLead}</strong></div>
+            )}
+          </div>
+          {chapters.length > 0 && (
+            <div className="flex items-center gap-2.5" aria-label={`${progress}% completed`}>
+              <div className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-slate-100">
+                <div className="h-2 rounded-full bg-violet-600 transition-all" style={{ width: `${progress}%` }} />
+              </div>
+              <span className="shrink-0 text-xs font-bold text-violet-700">{progress}% completed</span>
             </div>
           )}
         </div>
       </header>
 
-      {smartLearningReminders.length > 0 && (
-        <section aria-label="Reminders" className="flex items-center justify-between gap-3 rounded-xl border border-amber-200/90 bg-amber-50/90 px-4 py-2.5 text-amber-900 shadow-sm">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500 ring-4 ring-amber-100" />
-            <div className="truncate text-xs font-medium sm:text-sm"><span className="font-bold text-amber-950">You have unfinished Smart Learning work.</span><span className="ml-1 hidden text-amber-800 md:inline">Reminders stay here until the paper or worksheet is completed.</span></div>
-            {nextIncompleteTopic && <button type="button" onClick={() => openTopic(nextIncompleteTopic)} className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-bold text-white shadow-sm transition-colors hover:bg-amber-600">Continue <ArrowRight size={12} /></button>}
+      {/* {nextEntry && (
+        <section className="rounded-2xl border border-violet-200 bg-linear-to-r from-violet-600 to-indigo-600 p-4 text-white shadow-md shadow-violet-600/20 sm:p-5" aria-label="What to do next">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-white/75">{nextEntry.percentage > 0 ? 'Continue where you left off' : 'Start here'}</p>
+          <div className="mt-1 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <h2 className="text-lg font-extrabold leading-snug">{nextEntry.chapter.title}</h2>
+              <p className="mt-0.5 text-xs text-white/80">
+                {nextEntry.chapter.meta?.unitNumber ? `Chapter ${nextEntry.chapter.meta.unitNumber} · ` : ''}
+                {nextEntry.percentage > 0 ? `${nextEntry.percentage}% done` : 'Not started yet'}
+                {nextEntry.durationLabel ? ` · about ${nextEntry.durationLabel.toLowerCase()}` : ''}
+              </p>
+            </div>
+            <button type="button" onClick={() => openTopic(nextEntry.firstTopic)} className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-bold text-violet-700 shadow-sm transition hover:bg-violet-50 active:scale-[0.98]">
+              <PlayCircle size={17} /> {nextEntry.percentage > 0 ? 'Continue lesson' : 'Start lesson'}
+            </button>
           </div>
-          <span className="inline-flex shrink-0 items-center rounded-full bg-amber-200/70 px-2 py-0.5 text-xs font-bold text-amber-900">{smartLearningReminders.length} pending</span>
+          <ol className="mt-3 flex flex-wrap gap-x-4 gap-y-1 border-t border-white/20 pt-3 text-[11.5px] text-white/85">
+            <li><b className="text-white">1.</b> Read the lesson</li>
+            <li><b className="text-white">2.</b> Open the files</li>
+            <li><b className="text-white">3.</b> Try the practice</li>
+            <li><b className="text-white">4.</b> Mark it done ✓</li>
+          </ol>
+        </section>
+      )} */}
+      {allDone && (
+        <section className="flex items-center gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900" aria-label="All lessons done">
+          <CheckCircle2 size={22} className="shrink-0 text-emerald-600" />
+          <p className="text-sm"><b>You've finished every lesson in {subject.title}.</b> Open any lesson below to revise.</p>
         </section>
       )}
 
       <section className="space-y-4">
-        <div className="flex flex-col items-stretch justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm sm:flex-row sm:items-center">
-          <div><h2 className="text-lg font-bold tracking-tight text-slate-900">{chapters.length > 0 ? 'Uploaded Chapters' : 'Lesson Content'}</h2><p className="text-xs text-slate-500">Select a module to view materials, notes, and quiz sheets</p></div>
-          {chapters.length > 0 && <div className="flex flex-col items-stretch gap-2.5 sm:flex-row sm:items-center"><div className="relative w-full sm:w-64"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={15} /><input type="text" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search chapters & topics..." className="w-full rounded-lg border-slate-200 py-2 pl-9 pr-3 text-xs text-slate-800 placeholder:text-slate-400 focus:border-violet-500 focus:ring-violet-500" /></div><div className="flex items-center gap-1 rounded-lg bg-slate-100/90 p-1 text-xs font-semibold"><button type="button" onClick={() => setFilterMode('all')} className={`rounded-md px-3 py-1.5 transition ${filterMode === 'all' ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white/60'}`}>All ({chapters.length})</button><button type="button" onClick={() => setFilterMode('in-progress')} className={`rounded-md px-3 py-1.5 transition ${filterMode === 'in-progress' ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white/60'}`}>In Progress ({inProgressChapterCount})</button><button type="button" onClick={() => setFilterMode('completed')} className={`rounded-md px-3 py-1.5 transition ${filterMode === 'completed' ? 'bg-violet-600 text-white shadow-sm' : 'text-slate-600 hover:bg-white/60'}`}>Completed ({completedChapterCount})</button></div></div>}
-        </div>
 
         {chapters.length === 0 ? (
           <div className="rounded-xl border border-dashed border-violet-200 bg-white p-10 text-center shadow-sm"><div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-violet-50"><BookOpen className="text-violet-600" size={28} /></div><p className="text-lg font-bold text-slate-800">No Lesson Plans Published Yet</p><p className="mx-auto mt-1 max-w-md text-sm text-slate-500">Your teacher hasn't published any lesson plans for <span className="font-semibold">{subject.title}</span> yet.</p></div>
         ) : visibleChapterStats.length === 0 ? (
           <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center shadow-sm"><p className="text-sm font-bold text-slate-700">No chapters match your search</p><button type="button" onClick={() => { setSearchQuery(''); setFilterMode('all'); }} className="mt-2 text-sm font-bold text-violet-600 hover:underline">Clear filters</button></div>
         ) : (
-          <div className="space-y-2.5">
-            {visibleChapterStats.map((entry) => {
+          <div className="space-y-5">
+            {(() => {
+              // Lessons grouped under the teacher's textbook chapters.
+              const groups = groupLessonsByUnit(visibleChapterStats.map((entry) => ({
+                ...entry,
+                unitNumber: entry.chapter?.meta?.unitNumber,
+                unitTitle: entry.chapter?.meta?.unitTitle,
+              })));
+              const showHeadings = groups.some((g) => g.key !== '__none__');
+              return groups.map((group) => (
+              <section key={group.key} className="space-y-2.5">
+                {showHeadings && (
+                  <div className="flex items-center gap-2 sm:gap-3">
+                    <div className={`flex min-w-0 items-center rounded-full border border-slate-200 bg-white shadow-sm ${group.unitTitle ? 'pr-4' : ''}`}>
+                      <span className={`flex h-7 shrink-0 items-center rounded-full px-3 text-[11px] font-extrabold uppercase tracking-wide sm:h-8 sm:text-xs ${group.key === '__none__' ? 'bg-slate-100 text-slate-500' : 'bg-violet-600 text-white shadow-sm shadow-violet-600/25'}`}>
+                        {group.unitNumber ? `Chapter ${group.unitNumber}` : group.key === '__none__' ? 'Other lessons' : 'Chapter'}
+                      </span>
+                      {group.unitTitle && <h2 className="ml-2.5 min-w-0 truncate text-sm font-bold text-slate-900 sm:text-base">{group.unitTitle}</h2>}
+                    </div>
+                    <span className="hidden h-px flex-1 bg-slate-200 sm:block" />
+                    <span className="ml-auto shrink-0 text-[11px] font-semibold text-slate-400 sm:ml-0 sm:text-xs">{group.lessons.length} lesson{group.lessons.length === 1 ? '' : 's'}</span>
+                  </div>
+                )}
+            {group.lessons.map((entry, lessonIndex) => {
               const { chapter, originalIndex, firstTopic, topicCount, subtopicCount, total, percentage, durationLabel, status } = entry;
-              const isOpen = openChapterIndex === originalIndex;
+              const unitBadge = showHeadings ? 'LESSON' : 'UNIT';
+              const unitNo = showHeadings ? lessonIndex + 1 : originalIndex + 1;
               const meta = CHAPTER_STATUS_META[status];
-              const lessonLabel = !firstTopic ? 'No Topics' : status === 'completed' ? 'Review' : status === 'in-progress' || status === 'almost-done' ? 'Continue Lesson' : 'Start Lesson';
               return (
-                <article key={chapter.id || `${chapter.title}-${originalIndex}`} className="group overflow-hidden rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm transition-all duration-200 hover:border-violet-400 hover:shadow-md">
-                  <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
-                    <div className="flex min-w-0 items-center gap-3.5">
-                      <div className={`flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-lg border border-violet-100 bg-violet-50 text-center text-violet-700`}>
-                        {status === 'completed' ? <CheckCircle2 size={22} /> : <><span className="text-[9px] font-extrabold uppercase tracking-wider text-violet-600">UNIT</span><span className="text-sm font-black leading-none">{String(originalIndex + 1).padStart(2, '0')}</span></>}
+                // The whole card opens the lesson; the right side has "Mark as done" + an arrow.
+                <article
+                  key={chapter.id || `${chapter.title}-${originalIndex}`}
+                  role={firstTopic ? 'link' : undefined}
+                  tabIndex={firstTopic ? 0 : undefined}
+                  aria-label={firstTopic ? `Open ${chapter.title}` : undefined}
+                  onClick={() => firstTopic && openTopic(firstTopic)}
+                  onKeyDown={(e) => { if (firstTopic && (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget) { e.preventDefault(); openTopic(firstTopic); } }}
+                  className={`group overflow-hidden rounded-xl border border-slate-200 border-l-[5px] ${LESSON_ACCENTS[originalIndex % LESSON_ACCENTS.length]} bg-white p-3.5 shadow-sm transition-all duration-200 ${firstTopic ? 'cursor-pointer hover:border-violet-400 hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-500' : 'opacity-70'}`}
+                >
+                  <div className="flex items-center gap-3 sm:gap-4">
+                    <div className="flex min-w-0 flex-1 items-start gap-3 sm:items-center sm:gap-3.5">
+                      <div className="flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-lg border border-violet-100 bg-violet-50 text-center text-violet-700">
+                        <span className="text-[9px] font-extrabold uppercase tracking-wider text-violet-600">{unitBadge}</span><span className="text-sm font-black leading-none">{String(unitNo).padStart(2, '0')}</span>
                       </div>
                       <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2"><span className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${meta.chip}`}>{meta.label}</span>{classLabel && <><span className="text-slate-300">•</span><span className="text-xs font-semibold text-slate-500">Class {classLabel}</span></>}</div>
-                        <h3 className="truncate text-base font-bold text-slate-900 transition-colors group-hover:text-violet-700">{chapter.title}</h3>
-                        <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-slate-500"><span className="inline-flex items-center gap-1"><Layers size={13} className="text-slate-400" />{topicCount} topic{topicCount === 1 ? '' : 's'}</span><span className="text-slate-300">•</span><span className="inline-flex items-center gap-1"><List size={13} className="text-slate-400" />{subtopicCount} subtopic{subtopicCount === 1 ? '' : 's'}</span>{durationLabel && <><span className="text-slate-300">•</span><span className="inline-flex items-center gap-1"><Clock size={13} className="text-slate-400" />{durationLabel}</span></>}</div>
+                        <div className="flex flex-wrap items-center gap-2">{status !== 'ready' && <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-bold ${meta.chip}`}>{status === 'completed' ? <CheckCircle2 size={11} /> : <Clock size={11} />}{meta.label}</span>}{nextEntry === entry && <span className="rounded-full bg-violet-600 px-2 py-0.5 text-[10.5px] font-bold text-white">Next</span>}</div>
+                        <h3 className="line-clamp-2 text-[15px] font-bold leading-snug text-slate-900 transition-colors group-hover:text-violet-700 sm:text-base lg:truncate">{chapter.title}</h3>
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-500 sm:gap-x-3">{durationLabel && <span className="inline-flex items-center gap-1"><Clock size={13} className="text-slate-400" />About {durationLabel.toLowerCase()}</span>}{chapter.teacherName && <><span className="text-slate-300">•</span><span className="inline-flex items-center gap-1"><Users size={13} className="text-slate-400" />By {chapter.teacherName}</span></>}</div>
+                        <ContentsChips chapter={chapter} />
                       </div>
                     </div>
-                    <div className="flex items-center justify-between gap-4 border-t border-slate-100 pt-2.5 md:justify-end md:border-t-0 md:pt-0">
-                      <div className="flex w-28 items-center gap-2 md:w-32"><div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100"><div className={`h-1.5 rounded-full ${meta.bar}`} style={{ width: `${percentage}%` }} /></div><span className="text-xs font-semibold text-slate-400">{percentage}%</span></div>
-                      <div className="flex items-center gap-2"><button type="button" onClick={() => openTopic(firstTopic)} disabled={!firstTopic} className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-bold shadow-sm transition active:scale-[0.98] ${!firstTopic ? 'cursor-not-allowed bg-slate-100 text-slate-400' : 'bg-violet-600 text-white shadow-violet-600/25 hover:bg-violet-700'}`}>{lessonLabel}{firstTopic && <ArrowRight size={14} />}</button><button type="button" onClick={() => setOpenChapterIndex(isOpen ? -1 : originalIndex)} className={`rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 ${isOpen ? 'rotate-180' : ''}`} aria-label={`${isOpen ? 'Hide' : 'Show'} topics for ${chapter.title}`} aria-expanded={isOpen}><ChevronDown size={16} /></button></div>
+                    <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+                      {/* clicking the checkbox must not open the lesson */}
+                      <label
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        className={`flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs font-semibold transition ${total === 0 ? 'cursor-not-allowed opacity-40' : 'cursor-pointer hover:bg-emerald-50'} ${total > 0 && percentage === 100 ? 'text-emerald-700' : 'text-slate-600'}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={total > 0 && percentage === 100}
+                          disabled={total === 0}
+                          onChange={(e) => setChapterCompletion(chapter, e.target.checked)}
+                          aria-label={`Mark ${chapter.title} as done`}
+                          className="h-4 w-4 cursor-pointer rounded border-slate-300 accent-emerald-600 disabled:cursor-not-allowed"
+                        />
+                        <span className="hidden sm:inline">Mark as done</span>
+                      </label>
+                      {firstTopic && <ChevronRight size={20} aria-hidden="true" className="shrink-0 text-slate-400 transition group-hover:translate-x-0.5 group-hover:text-violet-600" />}
                     </div>
                   </div>
-
-                  {isOpen && <div className="mt-3 border-t border-slate-100 pt-3"><div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-slate-400"><span>Module outline &amp; learning materials</span>{teacherName && <span className="normal-case font-semibold tracking-normal text-slate-500">Teacher: {teacherName}</span>}</div>{(chapter.topics || []).length > 0 ? <div className="space-y-2">{chapter.topics.map((topic) => { const topicProg = topicProgress[topic.title] || { total: 0, completed: 0 }; return <div key={topic.title} className="rounded-lg border border-slate-200 bg-slate-50/70 p-3"><div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center"><div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><p className="truncate text-sm font-bold text-slate-900">{topic.title}</p>{topicProg.total > 0 && topicProg.completed >= topicProg.total && <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-700">Completed</span>}</div><p className="text-xs text-slate-500">{topicProg.completed}/{topicProg.total} subtopics complete</p></div><button type="button" onClick={() => openTopic(topic)} className="shrink-0 self-start rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-bold text-white transition hover:bg-violet-700 sm:self-auto">{topicProg.completed > 0 ? 'Continue Lesson' : 'Start Lesson'}</button></div>{topic.subtopics?.length > 0 && <div className="mt-3 space-y-1.5"><p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">Click to mark as complete</p>{topic.subtopics.map((subtopic, idx) => { const isSubtopicCompleted = (completedSubtopics[topic.title] || []).includes(subtopic); return <button type="button" key={`${subtopic}-${idx}`} onClick={() => toggleSubtopicCompletion(topic.title, subtopic)} className={`flex w-full items-center gap-3 rounded-lg border px-3 py-2 text-left transition hover:shadow-sm ${isSubtopicCompleted ? 'border-emerald-300/60 bg-emerald-50' : 'border-slate-200 bg-white hover:border-violet-300'}`}><span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md ${isSubtopicCompleted ? 'bg-emerald-500' : 'border-2 border-violet-300 bg-white'}`}>{isSubtopicCompleted && <CheckCircle2 size={13} className="text-white" />}</span><span className={`text-sm font-medium ${isSubtopicCompleted ? 'text-emerald-700 line-through' : 'text-slate-700'}`}>{subtopic}</span></button>; })}</div>}</div>; })}</div> : <p className="text-sm italic text-slate-500">No topics available.</p>}</div>}
                 </article>
               );
             })}
+              </section>
+              ));
+            })()}
           </div>
         )}
       </section>
 
-      <section className="flex items-start gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-violet-50 text-violet-600"><Users size={17} /></div>
-        <div><h4 className="text-sm font-bold text-slate-900">Course information</h4><p className="mt-1 text-xs text-slate-500">{teacherName ? `Lessons published by ${teacherName}.` : 'Your teacher will add course information here.'} {subject.title} · {chapters.length} chapter{chapters.length === 1 ? '' : 's'}.</p></div>
-      </section>
     </div>
   );
 };
 
-const AILearningCoursesLanding = () => {
+const AILearningCoursesLanding = ({ resumePath = null }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const [loading, setLoading] = useState(true);
@@ -498,6 +586,7 @@ const AILearningCoursesLanding = () => {
         // allocation request completes. Curriculum details can arrive second.
         const allocationResult = await fetchCachedJson(`${API_BASE}/api/student/allocated-subjects`, {
           ttlMs: CACHE_TTL,
+          forceRefresh: true,
           fetchOptions: { headers },
         });
         if (cancelled) return;
@@ -526,7 +615,7 @@ const AILearningCoursesLanding = () => {
           const separator = SMART_LEARNING_MAP_ENDPOINT.includes('?') ? '&' : '?';
           const mapResult = await fetchCachedJson(`${SMART_LEARNING_MAP_ENDPOINT}${separator}summary=true`, {
             ttlMs: CACHE_TTL,
-            forceRefresh: reloadKey > 0,
+            forceRefresh: true,
             fetchOptions: { headers },
           });
           if (!cancelled) {
@@ -654,12 +743,56 @@ const AILearningCoursesLanding = () => {
     }
   }, [topicSlug, subjectKey, selectedSubject, loading, curriculumLoading, navigate]);
 
+  const resumeMatch = resumePath?.match(/^\/student\/(?:smart-learning|smart-learning-courses)\/subject\/([^/?#]+)\/topic\/([^/?#]+)/);
+  const resumeSubject = resumeMatch && assignedSubjects.find(
+    (subject) => normalize(slugifyForUrl(subject.key)) === normalize(resumeMatch[1])
+      || String(subject.subjectId) === resumeMatch[1]
+  );
+  const resumeChapterIndex = resumeSubject?.chapters.findIndex((chapter) =>
+    chapter.topics?.some((topic) => normalize(slugifyForUrl(topic.title)) === normalize(resumeMatch[2]))
+  ) ?? -1;
+  const resumeChapterNumber = resumeChapterIndex >= 0
+    ? resumeSubject.chapters[resumeChapterIndex].meta?.unitNumber || resumeChapterIndex + 1
+    : null;
+  const firstSubjectWithChapters = assignedSubjects.find((subject) =>
+    subject.chapters.some((chapter) => chapter.topics?.some((topic) => topic?.title))
+  );
+  const firstChapterIndex = firstSubjectWithChapters?.chapters.findIndex((chapter) =>
+    chapter.topics?.some((topic) => topic?.title)
+  );
+  const firstChapter = firstSubjectWithChapters?.chapters[firstChapterIndex];
+  const firstTopic = firstChapter?.topics.find((topic) => topic?.title);
+  const continueSubject = resumeSubject || firstSubjectWithChapters;
+  const continueChapterNumber = resumeSubject
+    ? resumeChapterNumber
+    : firstChapter?.meta?.unitNumber || (firstTopic ? firstChapterIndex + 1 : null);
+  const continuePath = resumeSubject
+    ? resumePath
+    : firstTopic && `/student/smart-learning-courses/subject/${slugifyForUrl(continueSubject.key)}/topic/${slugifyForUrl(firstTopic.title)}?view=details`;
+
   // If on a topic page, show the learning content (only if subject exists)
   if (topicSlug && subjectKey && assessmentSlug === 'practice-paper') {
     return <AILearningPracticePaperPage />;
   }
   if (topicSlug && subjectKey && assessmentSlug === 'tryout-section') {
-    return <AILearningTryoutSection />;
+    const query = new URLSearchParams(location.search);
+    const questionType = query.get('type') || '';
+    const includeAllChapters = query.get('scope') === 'chapters';
+    const tryoutSelection = location.state?.tryoutSelection;
+    // Opened from another page (e.g. Exams → Practice Mock): close goes back there
+    const returnTo = location.state?.returnTo;
+    return (
+      <AILearningTryoutSection
+        key={location.pathname + location.search}
+        questionType={questionType}
+        includeAllChapters={includeAllChapters}
+        autoStart={includeAllChapters || Boolean(questionType)}
+        onBack={returnTo ? () => navigate(returnTo, { replace: true }) : tryoutSelection ? () => navigate('/student/practice-papers', {
+          replace: true,
+          state: { tryoutSelection },
+        }) : undefined}
+      />
+    );
   }
 
   if (topicSlug && subjectKey) {
@@ -667,8 +800,8 @@ const AILearningCoursesLanding = () => {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#f8f9fd] px-4 py-6 text-slate-900 sm:px-6 lg:px-8">
-      <div className="mx-auto w-full max-w-7xl">
+    <div className={`m-3 rounded-2xl border border-slate-200/80 bg-[#f8f9fd] px-4 py-4 text-slate-900 shadow-sm sm:rounded-3xl sm:px-5 flex min-h-0 flex-1 flex-col overflow-hidden`}>
+      <div className={selectedSubject ? 'min-h-0 w-full flex-1 overflow-y-auto overscroll-contain pr-1 custom-scrollbar' : 'flex min-h-0 w-full flex-1 flex-col'}>
         {selectedSubject ? (
           <SubjectTopicsView
             subject={selectedSubject}
@@ -677,9 +810,25 @@ const AILearningCoursesLanding = () => {
           />
         ) : (
           <>
-            <div className="mb-8 flex flex-col gap-2">
-              <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black tracking-tight">Your Subjects</h1>
-              <p className="text-sm sm:text-base text-slate-600">Showing only subjects assigned to your class timetable.</p>
+            <div className="mb-4 grid shrink-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1">
+              <h1 className="whitespace-nowrap text-xl font-bold tracking-tight sm:text-2xl">My Subjects</h1>
+              {continuePath && (
+                <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
+                  <p className="min-w-0 text-right text-xs text-slate-600">
+                    Where you left off{' '}
+                    <strong className="text-slate-900">
+                      {continueSubject.title}{continueChapterNumber != null && ` — Chapter ${continueChapterNumber}`}
+                    </strong>
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => navigate(continuePath, { state: { smartLearningSubject: continueSubject } })}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-700 px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-emerald-800"
+                  >
+                    <PlayCircle size={16} aria-hidden="true" /> Continue
+                  </button>
+                </div>
+              )}
             </div>
 
             {error && (
@@ -698,12 +847,13 @@ const AILearningCoursesLanding = () => {
               </div>
             )}
 
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-2 pb-2 custom-scrollbar" role="region" aria-label="My subjects" tabIndex={0}>
             {loading ? (
-              <div className="grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-3">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="overflow-hidden rounded-3xl bg-white shadow-sm">
-                    <div className="h-32 animate-pulse bg-slate-200 sm:h-40 lg:h-44" />
-                    <div className="space-y-3 p-4 sm:p-6">
+                    <div className="h-24 animate-pulse bg-slate-200" />
+                    <div className="space-y-3 p-3">
                       <div className="h-4 w-2/3 animate-pulse rounded-full bg-slate-100" />
                       <div className="h-3 w-full animate-pulse rounded-full bg-slate-100" />
                       <div className="h-10 w-full animate-pulse rounded-xl bg-slate-100" />
@@ -720,48 +870,35 @@ const AILearningCoursesLanding = () => {
                 <p className="mt-1 text-sm leading-relaxed text-slate-500">Ask your class teacher to publish lesson-plan topics/materials for your class.</p>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-4 sm:gap-6 md:grid-cols-2 lg:grid-cols-3" style={SUBJECT_CARD_FONT}>
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,240px),1fr))] gap-3" style={SUBJECT_CARD_FONT}>
                 {assignedSubjects.map((subject, index) => {
                   const style = CARD_STYLES[index % CARD_STYLES.length];
                   const Icon = style.icon;
                   return (
                     <div
                       key={subject.key}
-                      className={`group flex flex-col overflow-hidden rounded-3xl bg-white shadow-lg shadow-slate-200/60 ring-1 ring-slate-100 transition-all duration-300 hover:-translate-y-1.5 hover:shadow-2xl ${style.glow}`}
+                      className={`group flex min-w-0 flex-col overflow-hidden rounded-xl bg-white shadow-sm ring-1 ring-slate-200 transition-shadow hover:shadow-md ${style.glow}`}
                     >
-                      <div className={`relative flex h-32 flex-col justify-end overflow-hidden bg-linear-to-br p-4 sm:h-40 sm:p-6 lg:h-44 ${style.grad}`}>
+                      <div className={`relative flex h-24 flex-col justify-end overflow-hidden bg-linear-to-br p-3 ${style.grad}`}>
                         {/* Decorative texture */}
                         <div className="pointer-events-none absolute -right-8 -top-8 size-32 rounded-full bg-white/10" />
                         <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(white_1.5px,transparent_1.5px)] bg-size-[16px_16px] opacity-[0.07]" />
                         <Icon className="absolute -bottom-5 -right-5 size-24 rotate-12 text-white/20 transition-transform duration-500 group-hover:rotate-0 group-hover:scale-110" />
 
                         {/* Floating icon badge */}
-                        <div className="absolute left-4 top-4 flex size-10 items-center justify-center rounded-2xl bg-white/20 shadow-sm backdrop-blur-md ring-1 ring-white/30 sm:left-6 sm:top-6">
+                        <div className="absolute right-3 top-3 flex size-8 items-center justify-center rounded-lg bg-white/20 ring-1 ring-white/30">
                           <Icon className="size-5 text-white" />
                         </div>
 
-                        <h3 className="relative text-xl font-bold tracking-tight text-white drop-shadow-sm sm:text-2xl">{subject.title}</h3>
+                        <h3 className="relative pr-10 text-lg font-bold tracking-tight text-white">{subject.title}</h3>
                       </div>
-                      <div className="flex flex-1 flex-col gap-4 p-4 sm:p-6">
-                        <div className="flex flex-wrap gap-2">
-                          <span className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-wide ${style.chipA}`}>
-                            <Users size={12} /> {subject.teacherCount} Teacher{subject.teacherCount > 1 ? 's' : ''}
+                      <div className="flex flex-1 flex-col gap-3 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-white">
+                            <Layers size={12} /> {subject.chapters.length} Chapter{subject.chapters.length === 1 ? '' : 's'}
                           </span>
-                          <span className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-wide ${style.chipB}`}>
-                            <CalendarDays size={12} /> {subject.classCount} Class Slot{subject.classCount > 1 ? 's' : ''}
-                          </span>
-                          {subject.hasLessonPlans && (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
-                              <Layers size={12} />
-                              {(subject.chapters?.length || subject.topics.length)} {(subject.chapters?.length || 0) > 0 ? 'Chapter' : 'Topic'}{(subject.chapters?.length || subject.topics.length) > 1 ? 's' : ''}
-                            </span>
-                          )}
+                          <span className="text-xs font-semibold text-slate-600">{getSubjectCompletion(subject)}% completed</span>
                         </div>
-                        <p className="flex-1 text-sm leading-relaxed text-slate-600 line-clamp-2">
-                          {subject.hasLessonPlans
-                            ? 'Assigned in your timetable. Start this subject quest now.'
-                            : 'Assigned in your timetable. Lesson plans coming soon from your teacher.'}
-                        </p>
                         <button
                           onClick={() => {
                             if (subject.hasLessonPlans) {
@@ -770,7 +907,7 @@ const AILearningCoursesLanding = () => {
                               });
                             }
                           }}
-                          className={`flex w-full items-center justify-center gap-2 rounded-2xl py-3 font-semibold tracking-tight transition-all duration-200 ease-out ${
+                          className={`flex w-full items-center justify-center gap-2 rounded-lg py-2 text-xs font-semibold tracking-tight transition-all duration-200 ease-out ${
                             subject.hasLessonPlans
                               ? 'bg-amber-500 text-white shadow-md shadow-amber-300/40 hover:bg-amber-600 hover:shadow-lg hover:shadow-amber-300/50 active:scale-[0.98] cursor-pointer'
                               : 'bg-slate-100 text-slate-400 cursor-not-allowed'
@@ -790,6 +927,7 @@ const AILearningCoursesLanding = () => {
                 })}
               </div>
             )}
+            </div>
           </>
         )}
       </div>

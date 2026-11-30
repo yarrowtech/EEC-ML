@@ -1,6 +1,7 @@
 const express = require('express');
-const { computeSessionAttendance, summarizeStudentAttendance } = require('../utils/sessionAttendance');
+const { computeSessionAttendance, summarizeStudentAttendance, resolveSessionWindow, dayKey } = require('../utils/sessionAttendance');
 const router = express.Router();
+const { studentDashboardCache } = require('../utils/responseCache');
 const mongoose = require('mongoose');
 const StudentUser = require('../models/StudentUser');
 const { isLoginBlockedStudentStatus, STUDENT_BLOCKED_MESSAGE } = require('../utils/studentStatus');
@@ -8,6 +9,8 @@ const ParentUser = require('../models/ParentUser');
 const { autoAssignFeeStructure } = require('../services/feeService');
 const Class = require('../models/Class');
 const AcademicYear = require('../models/AcademicYear');
+const buildAchievementAcademicContext = require('../utils/achievementAcademicContext');
+const PromotionHistory = require('../models/PromotionHistory');
 const Timetable = require('../models/Timetable');
 const ExamResult = require('../models/ExamResult');
 const Exam = require('../models/Exam');
@@ -24,9 +27,14 @@ const { normalizeClassName } = require('../utils/teacherAllocationScope');
 const School = require('../models/School');
 const SupportRequest = require('../models/SupportRequest');
 const StudentObservation = require('../models/StudentObservation');
+const StudentHealthLog = require('../models/StudentHealthLog');
 const StudentEnrollmentDraft = require('../models/StudentEnrollmentDraft');
 const Wellbeing = require('../models/Wellbeing');
 const Principal = require('../models/Principal');
+const Admin = require('../models/Admin');
+const Room = require('../models/Room');
+const Building = require('../models/Building');
+const Floor = require('../models/Floor');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const adminAuth = require('../middleware/adminAuth');
@@ -418,6 +426,7 @@ const resolveTeacherFeedbackAvailability = async (schoolId) => {
   };
 };
 const rateLimit = require('../middleware/rateLimit');
+const loginAttemptGuard = require('../middleware/loginAttemptGuard');
 const { isStrongPassword, passwordPolicyMessage } = require('../utils/passwordPolicy');
 const authStudent = require('../middleware/authStudent');
 const { logAuthEvent } = require('../utils/authEventLogger');
@@ -846,7 +855,7 @@ router.post('/register', adminAuth, async (req, res) => {
 });
 
 // Login Student
-router.post('/login', rateLimit({ windowMs: 60 * 1000, max: 20, keyGenerator: rateLimit.loginKeyGenerator, skipSuccessfulRequests: true }), async (req, res) => {
+router.post('/login', rateLimit({ windowMs: 60 * 1000, max: 20, keyGenerator: rateLimit.loginKeyGenerator, skipSuccessfulRequests: true }), loginAttemptGuard, async (req, res) => {
   // #swagger.tags = ['Students']
   const rawUsername = req.body?.username;
   const rawStudentId = req.body?.studentId;
@@ -1077,15 +1086,21 @@ router.get('/profile', authStudent, async (req, res) => {
 router.get('/achievements', authStudent, async (req, res) => {
   try {
     const student = await StudentUser.findById(req.user.id)
-      .select('name grade section achievements')
+      .select('name grade section academicYear schoolId achievements')
       .lean();
 
     if (!student) {
       return res.status(404).json({ error: 'Student not found' });
     }
 
-    const achievements = Array.isArray(student.achievements) ? student.achievements : [];
-    achievements.sort((a, b) => new Date(b?.date || 0) - new Date(a?.date || 0));
+    const schoolId = student.schoolId || req.schoolId || req.user?.schoolId;
+    // Session (academic year) + the class the student was in, for each achievement — like the Results page
+    const [years, promotions] = await Promise.all([
+      AcademicYear.find({ schoolId }).select('name startDate endDate isActive').lean(),
+      PromotionHistory.find({ schoolId, studentIds: student._id })
+        .select('fromClass fromAcademicYear toClass toAcademicYear').lean(),
+    ]);
+    const { achievements, academicContext } = buildAchievementAcademicContext(student, years, promotions);
 
     res.json({
       student: {
@@ -1095,13 +1110,14 @@ router.get('/achievements', authStudent, async (req, res) => {
         section: student.section || '',
       },
       achievements,
+      academicContext,
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Unable to load achievements' });
   }
 });
 
-// Student-safe health profile and teacher observations explicitly shared with family.
+// Health profile, daily teacher check-ins, and observations shared with family.
 router.get('/health', authStudent, async (req, res) => {
   try {
     const schoolId = req.schoolId || req.user.schoolId;
@@ -1110,16 +1126,19 @@ router.get('/health', authStudent, async (req, res) => {
       .lean();
     if (!student) return res.status(404).json({ error: 'Student not found' });
 
-    const observations = await StudentObservation.find({
-      schoolId,
-      studentId: req.user.id,
-      source: 'teacher',
-      parentNotification: true,
-    })
-      .sort({ recordedAt: -1 })
-      .limit(30)
-      .populate('teacherId', 'name')
-      .lean();
+    const studentScope = { schoolId, studentId: req.user.id };
+    const [observations, healthRecords] = await Promise.all([
+      StudentObservation.find({ ...studentScope, source: 'teacher', parentNotification: true })
+        .sort({ recordedAt: -1 })
+        .limit(30)
+        .populate('teacherId', 'name')
+        .lean(),
+      StudentHealthLog.find(studentScope)
+        .select('date teacherId overallStatus issueToday issueTag mood behavior notes')
+        .sort({ date: -1 })
+        .populate('teacherId', 'name')
+        .lean(),
+    ]);
 
     return res.json({
       profile: {
@@ -1132,6 +1151,17 @@ router.get('/health', authStudent, async (req, res) => {
         allergies: student.allergies || '',
         immunizationStatus: student.immunizationStatus || '',
       },
+      healthRecords: healthRecords.map((record) => ({
+        id: record._id,
+        date: record.date,
+        teacherName: record.teacherId?.name || 'Teacher',
+        overallStatus: record.overallStatus,
+        issueToday: record.issueToday,
+        issueTag: record.issueTag,
+        mood: record.mood,
+        behavior: record.behavior,
+        notes: record.notes,
+      })),
       observations: observations.map((item) => ({
         id: item._id,
         recordedAt: item.recordedAt,
@@ -1237,7 +1267,7 @@ router.post('/complaints', authStudent, async (req, res) => {
 });
 
 // Get class teacher for logged-in student
-router.get('/class-teacher', authStudent, async (req, res) => {
+router.get('/class-teacher', authStudent, studentDashboardCache.cache, async (req, res) => {
   // #swagger.tags = ['Students']
   try {
     const escapeRegex = (value = '') => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -1422,7 +1452,7 @@ router.get('/class-teacher', authStudent, async (req, res) => {
 });
 
 // Get Student Dashboard Data (stats, courses, etc.)
-router.get('/dashboard', authStudent, async (req, res) => {
+router.get('/dashboard', authStudent, studentDashboardCache.cache, async (req, res) => {
   // #swagger.tags = ['Students']
   try {
     logStudentPortalEvent(req, {
@@ -1456,9 +1486,13 @@ router.get('/dashboard', authStudent, async (req, res) => {
       },
     ]);
 
-    const student = studentAgg
-      ? await StudentUser.populate(studentAgg, { path: 'schoolId', select: 'name code address logo' })
-      : null;
+    // Populate + the attendance-date read are independent — run them together.
+    const [student, attendanceDoc] = studentAgg
+      ? await Promise.all([
+          StudentUser.populate(studentAgg, { path: 'schoolId', select: 'name code address logo' }),
+          StudentUser.findById(req.user.id).select('attendance.date attendance.status').lean(),
+        ])
+      : [null, null];
 
     if (!student) {
       logStudentPortalEvent(req, {
@@ -1474,12 +1508,34 @@ router.get('/dashboard', authStudent, async (req, res) => {
 
     // Attendance over the active session (school days, not just marked days) —
     // same calculation the parent dashboard uses.
-    const attendanceDoc = await StudentUser.findById(req.user.id).select('attendance.date attendance.status').lean();
-    const sessionAttendance = await computeSessionAttendance({
-      attendance: attendanceDoc?.attendance || [],
-      schoolId: student.schoolId?._id || student.schoolId,
-      campusId: student.campusId || null,
-    });
+    const schoolInfo = extractSchoolInfo(student.schoolId);
+    // Principal's name for document headers (exam routine PDFs, etc.) — same
+    // school-wide-with-campus-override lookup used for report card signatories.
+    // NOTE: student.schoolId was replaced by the populated School doc above —
+    // use schoolInfo.id (the raw ObjectId) here, not student.schoolId itself.
+    const principalFilter = student.campusId
+      ? {
+          schoolId: schoolInfo?.id,
+          $or: [{ campusId: student.campusId }, { campusId: null }, { campusId: { $exists: false } }],
+        }
+      : { schoolId: schoolInfo?.id };
+    const [sessionAttendance, principal, coverAdmin] = await Promise.all([
+      computeSessionAttendance({
+        attendance: attendanceDoc?.attendance || [],
+        schoolId: student.schoolId?._id || student.schoolId,
+        campusId: student.campusId || null,
+      }),
+      schoolInfo?.id
+        ? Principal.findOne(principalFilter)
+            .sort({ updatedAt: -1, createdAt: -1 })
+            .select('name')
+            .lean()
+        : null,
+      // School cover photo (set by the admin on the settings page) for the hero card.
+      schoolInfo?.id
+        ? Admin.findOne({ schoolId: schoolInfo.id, coverImage: { $nin: [null, ''] } }).select('coverImage').lean()
+        : null,
+    ]);
     const totalAttendance = sessionAttendance.schoolDays;
     const presentDays = sessionAttendance.presentDays;
     const attendancePercentage = sessionAttendance.percentage;
@@ -1491,24 +1547,6 @@ router.get('/dashboard', authStudent, async (req, res) => {
 
     const courseInfo = null;
 
-    const schoolInfo = extractSchoolInfo(student.schoolId);
-
-    // Principal's name for document headers (exam routine PDFs, etc.) — same
-    // school-wide-with-campus-override lookup used for report card signatories.
-    // NOTE: student.schoolId was replaced by the populated School doc above —
-    // use schoolInfo.id (the raw ObjectId) here, not student.schoolId itself.
-    const principalFilter = student.campusId
-      ? {
-          schoolId: schoolInfo?.id,
-          $or: [{ campusId: student.campusId }, { campusId: null }, { campusId: { $exists: false } }],
-        }
-      : { schoolId: schoolInfo?.id };
-    const principal = schoolInfo?.id
-      ? await Principal.findOne(principalFilter)
-          .sort({ updatedAt: -1, createdAt: -1 })
-          .select('name')
-          .lean()
-      : null;
 
     const dashboardData = {
       profile: {
@@ -1531,6 +1569,7 @@ router.get('/dashboard', authStudent, async (req, res) => {
         schoolName: schoolInfo?.name || '',
         schoolAddress: schoolInfo?.address || '',
         schoolLogo: schoolInfo?.logo || null,
+        schoolCoverImage: coverAdmin?.coverImage || '',
         principalName: String(principal?.name || '').trim(),
         onboardingCompleted: student.onboardingCompleted || false,
         learningPreferences: student.learningPreferences || { subjects: [], learningStyle: '' },
@@ -1582,14 +1621,21 @@ router.get('/journal', authStudent, async (req, res) => {
     if (!req.schoolId) {
       return res.status(400).json({ error: 'schoolId is required' });
     }
-    const entries = await StudentJournalEntry.find({
-      studentId: req.user.id,
-      schoolId: req.schoolId,
-      campusId: req.campusId,
-    })
-      .sort({ updatedAt: -1 })
-      .lean();
-    res.json({ entries });
+    const [entries, activeYear] = await Promise.all([
+      StudentJournalEntry.find({
+        studentId: req.user.id,
+        schoolId: req.schoolId,
+        campusId: req.campusId,
+      })
+        .sort({ updatedAt: -1 })
+        .lean(),
+      // The diary index lists the months of the current session (start → today).
+      AcademicYear.findOne({ schoolId: req.schoolId, isActive: true }).select('name startDate endDate').lean(),
+    ]);
+    const session = activeYear
+      ? { name: activeYear.name, startDate: activeYear.startDate || null, endDate: activeYear.endDate || null }
+      : null;
+    res.json({ entries, session });
     logStudentPortalEvent(req, {
       feature: 'assignments_journal',
       action: 'journal.fetch',
@@ -1897,7 +1943,7 @@ router.get('/attendance', authStudent, async (req, res) => {
       targetId: req.user?.id,
     });
     const student = await StudentUser.findById(req.user.id)
-      .select('attendance attendanceSummary name grade section')
+      .select('attendance attendanceSummary name grade section academicYear')
       .lean();
 
     if (!student) {
@@ -1912,9 +1958,15 @@ router.get('/attendance', authStudent, async (req, res) => {
       return res.status(404).json({ error: 'Student not found' });
     }
 
-    const attendance = student.attendance || [];
-    // Academic-year basis: present days ÷ school days of the active session.
-    const yearSummary = (await summarizeStudentAttendance([student], { schoolId: req.schoolId, campusId: req.campusId || null }))
+    const window = await resolveSessionWindow(req.schoolId, student.academicYear);
+    const startDate = dayKey(window.start);
+    const endDate = dayKey(window.end);
+    const today = dayKey(new Date());
+    const attendance = (student.attendance || [])
+      .filter((record) => record.date && Number.isFinite(new Date(record.date).getTime()))
+      .map((record) => ({ ...record, dateKey: dayKey(new Date(record.date)) }))
+      .filter(({ dateKey }) => dateKey >= startDate && dateKey <= endDate && dateKey <= today);
+    const yearSummary = (await summarizeStudentAttendance([student], { schoolId: req.schoolId, campusId: req.campusId || null, window }))
       .get(String(student._id)) || {};
     const totalClasses = yearSummary.schoolDays || 0;
     const presentDays = yearSummary.presentDays || 0;
@@ -1923,7 +1975,8 @@ router.get('/attendance', authStudent, async (req, res) => {
     const attendancePercentage = yearSummary.percentage ?? 0;
 
     res.json({
-      attendance: attendance.sort((a, b) => new Date(b.date) - new Date(a.date)),
+      attendance: attendance.sort((a, b) => b.dateKey.localeCompare(a.dateKey)),
+      session: { name: window.name, startDate, endDate, className: student.grade || '' },
       summary: {
         totalClasses,
         presentDays,
@@ -2011,7 +2064,7 @@ router.get('/assignments', authStudent, async (req, res) => {
 });
 
 // Get Student Results
-router.get('/results', authStudent, async (req, res) => {
+const studentResultsHandler = async (req, res) => {
   // #swagger.tags = ['Students']
   try {
     logStudentPortalEvent(req, {
@@ -2132,10 +2185,13 @@ router.get('/results', authStudent, async (req, res) => {
     (req.log || logger).error({ err }, 'Results error');
     res.status(400).json({ error: err.message });
   }
-});
+};
+router.get('/results', authStudent, studentResultsHandler);
+// Reused by the parent portal (routes/parentResultsRoutes.js).
+router.studentResultsHandler = studentResultsHandler;
 
 // Get Student Schedule/Routine
-router.get('/schedule', authStudent, async (req, res) => {
+router.get('/schedule', authStudent, studentDashboardCache.cache, async (req, res) => {
   // #swagger.tags = ['Students']
   try {
     logStudentPortalEvent(req, {
@@ -2269,6 +2325,15 @@ router.get('/schedule', authStudent, async (req, res) => {
         .populate('sectionId', 'name')
         .populate('entries.subjectId', 'name')
         .populate('entries.teacherId', 'name')
+        .populate({
+          path: 'entries.roomId',
+          model: Room,
+          select: 'roomNumber label buildingId floorId',
+          populate: [
+            { path: 'buildingId', model: Building, select: 'name' },
+            { path: 'floorId', model: Floor, select: 'name' },
+          ],
+        })
         .lean();
       if (Array.isArray(found) && found.length > 0) {
         timetables = found;
@@ -2327,7 +2392,10 @@ router.get('/schedule', authStudent, async (req, res) => {
         time: `${entry.startTime} - ${entry.endTime}`,
         subject: entry.isBreak ? 'Break' : (entry.subjectId?.name || entry.subjectName || entry.subject || 'Subject'),
         instructor: entry.isBreak ? '-' : (entry.teacherId?.name || 'TBA'),
-        room: entry.isBreak ? '' : (entry.room || ''),
+        room: entry.isBreak ? '' : (entry.roomId?.roomNumber || entry.room || ''),
+        roomLabel: entry.isBreak ? '' : (entry.roomId?.label || ''),
+        building: entry.isBreak ? '' : (entry.roomId?.buildingId?.name || ''),
+        floor: entry.isBreak ? '' : (entry.roomId?.floorId?.name || ''),
         period: entry.period,
         className: classDoc.name,
         sectionName: resolvedSectionName,
@@ -2444,6 +2512,9 @@ router.get('/teacher-feedback', authStudent, async (req, res) => {
 
     const formatted = feedbackDocs.map(doc => ({
       id: doc._id,
+      // Same key as /teacher-feedback/context, so the page can mark a teacher+subject as reviewed
+      contextId: `${doc.teacherId}-${doc.subjectId || doc.subjectName}`,
+      subjectId: doc.subjectId || null,
       teacherId: doc.teacherId,
       teacherName: doc.teacherName,
       teacherProfilePic: doc.teacherProfilePic,

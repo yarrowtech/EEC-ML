@@ -2,7 +2,9 @@ const express = require('express');
 const router = express.Router();
 const mongoose = require('mongoose');
 const TeachingMaterial = require('../models/TeachingMaterial');
+const LessonPlan = require('../models/LessonPlan');
 const StudentUser = require('../models/StudentUser');
+const AcademicYear = require('../models/AcademicYear');
 const authStudent = require('../middleware/authStudent');
 const { signAttachmentUrls } = require('../utils/s3Storage');
 
@@ -103,6 +105,20 @@ router.get('/', async (req, res, next) => {
       ]
     };
 
+    // Current session only: materials tagged with the active academic year,
+    // plus legacy untagged materials created inside that year's date range.
+    const activeYear = await AcademicYear.findOne({ schoolId: req.schoolId, isActive: true })
+      .select('_id name startDate endDate').lean();
+    if (activeYear) {
+      const legacy = { academicYearId: null };
+      if (activeYear.startDate || activeYear.endDate) {
+        legacy.createdAt = {};
+        if (activeYear.startDate) legacy.createdAt.$gte = activeYear.startDate;
+        if (activeYear.endDate) legacy.createdAt.$lte = activeYear.endDate;
+      }
+      filters.$and.push({ $or: [{ academicYearId: activeYear._id }, legacy] });
+    }
+
     // Apply optional filters
     if (subject && mongoose.Types.ObjectId.isValid(subject)) filters.subjectId = new mongoose.Types.ObjectId(subject);
     if (category) filters.category = category;
@@ -126,16 +142,32 @@ router.get('/', async (req, res, next) => {
       .lean();
 
     const total = await TeachingMaterial.countDocuments(filters);
+    const planIds = [...new Set(materials.map((material) => material.sourceLessonPlanId).filter(Boolean).map(String))];
+    const plans = planIds.length
+      ? await LessonPlan.find({ _id: { $in: planIds }, schoolId: req.schoolId })
+        .select('plannerContent.chapters.id plannerContent.chapters.title plannerContent.chapters.unitTitle plannerContent.chapters.unitNumber')
+        .lean()
+      : [];
+    const chaptersByPlan = new Map(plans.map((plan) => [String(plan._id), plan.plannerContent?.chapters || []]));
     const materialsWithSignedUrls = await Promise.all(
-      materials.map(async (material) => ({
-        ...material,
-        attachments: await signAttachmentUrls(material.attachments || []),
-      }))
+      materials.map(async (material) => {
+        const chapters = chaptersByPlan.get(String(material.sourceLessonPlanId)) || [];
+        const chapter = chapters.find((entry) => entry.title === material.chapterTitle)
+          || chapters.find((entry) => entry.id === material.chapterId)
+          || (chapters.length === 1 ? chapters[0] : null);
+        return {
+          ...material,
+          unitTitle: chapter?.unitTitle || '',
+          unitNumber: chapter?.unitNumber || null,
+          attachments: await signAttachmentUrls(material.attachments || []),
+        };
+      })
     );
 
     res.json({
       success: true,
       materials: materialsWithSignedUrls,
+      session: activeYear ? { _id: activeYear._id, name: activeYear.name } : null,
       total,
       page: parseInt(page),
       limit: parseInt(limit),

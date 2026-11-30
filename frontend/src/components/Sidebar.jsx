@@ -3,8 +3,8 @@ import {
   Home, Calendar, Users, FileText, BookOpen, LogOut,
   ChevronDown, ChevronRight, ChevronLeft, Trophy, Bell,
   MessageCircle, MessageSquare, Brain, X, BarChart3,
-  Heart, Star, Target, Zap, AlertOctagon, Video, Activity,
-  GraduationCap, CalendarClock, ClipboardCheck, NotebookPen, FileBadge,
+  Heart, Star, Target, AlertOctagon, Video, Activity,
+  GraduationCap, CalendarClock, ClipboardCheck, NotebookPen, FileBadge, FlaskConical,
 } from 'lucide-react';
 
 import { useNavigate } from 'react-router-dom';
@@ -31,46 +31,52 @@ const LEARNING_HUB_VIEWS = [
 const MENU_ITEMS = [
   { id: 'dashboard', name: 'Dashboard', icon: Home },
   {
-    id: 'learn', name: 'Learn', icon: GraduationCap,
+    id: 'learn', name: 'Academics', icon: GraduationCap,
     children: [
-      { id: 'learning', name: 'Learning Hub', icon: Brain },
+      { id: 'smart-learning-courses', name: 'My Subjects', icon: GraduationCap, matches: ['smart-learning-courses', 'smart-learning-courses-reference'] },
+      { id: 'learning', name: 'AI Tutor', icon: Brain, matches: ['learning', 'smart-learning', 'smart-learning-tutor'] },
+      { id: 'study-materials', name: 'Study Materials', icon: BookOpen },
       { id: 'assignments', name: 'Assignments', icon: FileText },
-      { id: 'long-answer', name: 'Long Answer', icon: ClipboardCheck },
-      { id: 'assignments-journal', name: 'Journal', icon: NotebookPen },
-      { id: 'assignments-academic-alcove', name: 'Community Wall', icon: Target },
+      { id: 'practice-papers', name: 'Practice', icon: ClipboardCheck },
+      { id: 'assignments-lab', name: 'Virtual Lab', icon: FlaskConical },
+      { id: 'assignments-journal', name: 'Learning Journal', icon: NotebookPen },
       { id: 'results', name: 'Results', icon: BarChart3 },
-      { id: 'mastery', name: 'Mastery Progress', icon: Zap },
-      //{ id: 'error-analysis', name: 'Error Analysis', icon: ClipboardCheck },
     ],
   },
   {
-    id: 'school', name: 'School', icon: BookOpen,
+    id: 'school', name: 'School Life', icon: BookOpen,
     children: [
-      { id: 'routine', name: 'Timetable', icon: Calendar },
+      { id: 'routine', name: 'Class Timetable', icon: Calendar },
       { id: 'attendance', name: 'Attendance', icon: Users },
-      { id: 'exams', name: 'Exams', icon: FileText },
+      { id: 'exams', name: 'Examinations', icon: FileText },
       { id: 'admit-cards', name: 'Admit Cards', icon: FileBadge },
       { id: 'lesson-plan-status', name: 'Syllabus', icon: BookOpen },
-      { id: 'holidays', name: 'Holidays', icon: CalendarClock },
+      { id: 'holidays', name: 'Holidays & Events', icon: CalendarClock },
       { id: 'noticeboard', name: 'Notice Board', icon: Bell },
     ],
   },
   {
-    id: 'messages', name: 'Messages', icon: MessageSquare,
+    id: 'messages', name: 'Communication', icon: MessageSquare,
     children: [
-      { id: 'chat', name: 'Chat', icon: MessageCircle },
+      { id: 'chat', name: 'Messages & Chat', icon: MessageCircle },
       { id: 'teacherfeedback', name: 'Teacher Feedback', icon: Star },
-      { id: 'meetings', name: 'Parent Meetings', icon: Video },
-      { id: 'excuse-letter', name: 'Excuse Letter', icon: FileText },
-      { id: 'complaints', name: 'Complaints', icon: AlertOctagon },
+      { id: 'meetings', name: 'PTM', icon: Video },
+      { id: 'excuse-letter', name: 'Leave Letters', icon: FileText },
+      { id: 'complaints', name: 'Complaints & Support', icon: AlertOctagon },
     ],
   },
   {
     id: 'wellbeing', name: 'Wellbeing', icon: Heart,
     children: [
       { id: 'wellbeing', name: 'Emotional Wellbeing', icon: Heart },
-      { id: 'health', name: 'Health Record', icon: Activity },
+      { id: 'health', name: 'Health Records', icon: Activity },
       { id: 'achievements', name: 'Achievements', icon: Trophy },
+    ],
+  },
+  {
+    id: 'community', name: 'Community', icon: Target,
+    children: [
+      { id: 'assignments-academic-alcove', name: 'Community Wall', icon: Target },
     ],
   },
 ];
@@ -128,12 +134,6 @@ const Sidebar = ({ activeView, isOpen, setIsOpen }) => {
   };
   const classTeacherName = resolveTeacherName(classTeacher, studentData);
 
-  const nameParts = (studentData.name || '').trim().split(/\s+/).filter(Boolean);
-  const initials = nameParts.length >= 2
-    ? `${nameParts[0][0]}${nameParts[nameParts.length - 1][0]}`
-    : (nameParts[0]?.[0] || 'S');
-  const profileImage = studentData.profilePic || studentData.avatar || '';
-  const hasProfileImage = typeof profileImage === 'string' && profileImage.trim() !== '';
   const schoolName = studentData.schoolName || 'Student Portal';
   const hasSchoolLogo = typeof studentData.schoolLogo === 'string' && studentData.schoolLogo.trim() !== '';
   const schoolInitial = (schoolName.trim()[0] || 'S').toUpperCase();
@@ -191,15 +191,16 @@ const Sidebar = ({ activeView, isOpen, setIsOpen }) => {
       {/* ── Mobile backdrop ── */}
       {isOpen && (
         <div
-          className="fixed inset-0 bg-black/40 backdrop-blur-sm z-40 lg:hidden"
+          className="fixed inset-0 bg-black/40 backdrop-blur-sm z-[55] lg:hidden"
           onClick={() => setIsOpen(false)}
         />
       )}
 
-      {/* ── Sidebar shell — a soft white card on desktop, a flush drawer on mobile ── */}
+      {/* ── Sidebar shell ──
+          phone + upright tablet: hidden — the ☰ button in the top bar slides it in · desktop: a soft card. */}
       <div
-        className={`sidebar fixed z-50 flex h-screen flex-col overflow-hidden border-r border-slate-100 bg-white shadow-2xl select-none transition-all duration-300 ease-in-out
-          lg:relative lg:my-3 lg:ml-3 lg:h-[calc(100vh-1.5rem)] lg:rounded-2xl lg:border lg:shadow-[0_20px_40px_-12px_rgba(0,0,0,0.06),0_8px_24px_-6px_rgba(0,0,0,0.02)]
+        className={`sidebar fixed inset-y-0 left-0 z-[60] flex h-dvh shrink-0 flex-col overflow-hidden border-r border-slate-100 bg-white shadow-2xl select-none transition-all duration-300 ease-in-out
+          lg:relative lg:inset-auto lg:z-50 lg:my-3 lg:ml-3 lg:h-[calc(100dvh-1.5rem)] lg:rounded-2xl lg:border lg:shadow-[0_20px_40px_-12px_rgba(0,0,0,0.06),0_8px_24px_-6px_rgba(0,0,0,0.02)]
           ${isOpen ? 'w-64' : 'w-16'}
           ${isOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}
         `}
@@ -207,8 +208,6 @@ const Sidebar = ({ activeView, isOpen, setIsOpen }) => {
 
         {/* ════════════════════════════════ HEADER ════════════════════════════════ */}
         <div className={`relative shrink-0 border-b border-slate-100 ${isOpen ? 'px-4 pt-4 pb-3.5' : 'px-0 py-4'}`}>
-          {/* gradient accent line under the brand */}
-          <span className={`pointer-events-none absolute -bottom-px h-0.5 w-10 rounded bg-gradient-to-r from-violet-500 to-amber-300 ${isOpen ? 'left-4' : 'left-1/2 -translate-x-1/2'}`} />
 
           {isOpen ? (
             /* ── Expanded header ── */
@@ -290,7 +289,7 @@ const Sidebar = ({ activeView, isOpen, setIsOpen }) => {
 
         {/* ════════════════════════════════ NAV ════════════════════════════════ */}
         <nav
-          className={`flex-1 overflow-y-auto overflow-x-hidden ${collapsed ? 'px-2 py-3' : 'px-3 py-3'}`}
+          className={`min-h-0 flex-1 overflow-y-auto overflow-x-hidden ${collapsed ? 'px-2 py-3' : 'px-3 py-3'}`}
           style={{ scrollbarWidth: 'none' }}
         >
           <div className="space-y-0.5">
@@ -387,14 +386,14 @@ const Sidebar = ({ activeView, isOpen, setIsOpen }) => {
                     <div className="ml-3.5 mt-0.5 space-y-0.5 border-l-2 border-violet-100 pl-3">
                       {item.children.map((child) => {
                         const ChildIcon = child.icon;
-                        const childActive = activeView === child.id ||
-                          (child.id === 'learning' && LEARNING_HUB_VIEWS.includes(activeView));
+                        const childActive = activeView === child.id || Boolean(child.matches?.includes(activeView));
                         const childNotificationCount = getModuleCount(child.id);
                         return (
                           <button
                             key={child.id}
+                            aria-current={childActive ? 'page' : undefined}
                             onClick={(e) => { e.stopPropagation(); handleNavigation(child.id); }}
-                            className={`group flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] transition-all duration-200 ${childActive
+                            className={`group flex w-full items-center gap-2.5 px-2.5 text-left text-[13px] transition-all duration-200 rounded-lg py-1.5 ${childActive
                                 ? 'bg-violet-50 font-semibold text-violet-700'
                                 : 'text-slate-500 hover:translate-x-0.5 hover:bg-violet-50/50 hover:text-violet-700'
                               }`}
@@ -428,38 +427,7 @@ const Sidebar = ({ activeView, isOpen, setIsOpen }) => {
         </nav>
 
         {/* ════════════════════════════════ FOOTER ════════════════════════════════ */}
-        <div className={`shrink-0 border-t border-slate-100 mb-16 lg:mb-0 ${collapsed ? 'px-2 py-3' : 'px-3 py-3'}`}>
-
-          {/* Profile / user card (expanded only) */}
-          {!collapsed && (
-            <button
-              type="button"
-              onClick={() => handleNavigation('profile')}
-              className="mb-2 flex w-full items-center gap-3 rounded-xl border border-transparent bg-slate-50 px-3 py-2.5 text-left transition-all duration-200 hover:-translate-y-px hover:border-amber-200 hover:bg-amber-50 hover:shadow-[0_4px_12px_-6px_rgba(251,191,36,0.15)]"
-            >
-              <div className="shrink-0">
-                {hasProfileImage ? (
-                  <img
-                    src={profileImage}
-                    alt="You"
-                    className="h-9 w-9 rounded-full border border-slate-200 object-cover"
-                    onError={(e) => (e.target.style.display = 'none')}
-                  />
-                ) : (
-                  <div className="flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br from-violet-500 to-violet-400 shadow-[0_2px_6px_-2px_rgba(139,92,246,0.3)]">
-                    <span className="text-xs font-semibold text-white">{initials.toUpperCase()}</span>
-                  </div>
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-slate-900">{studentData.name}</p>
-                <p className="truncate text-xs font-medium text-slate-400">
-                  {displayClass ? `Class ${displayClass}` : 'Student'}
-                  {displaySection ? ` – ${displaySection}` : ''}
-                </p>
-              </div>
-            </button>
-          )}
+        <div className={`shrink-0 border-t border-slate-100 bg-white pt-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] ${collapsed ? 'px-2' : 'px-3'}`}>
 
           {/* Logout */}
           <div
@@ -472,19 +440,19 @@ const Sidebar = ({ activeView, isOpen, setIsOpen }) => {
               className={
                 collapsed
                   ? 'group flex h-10 w-full items-center justify-center rounded-lg text-slate-400 transition-all duration-200 hover:bg-red-50 hover:text-red-600'
-                  : 'group flex w-full items-center gap-3 rounded-lg border border-transparent px-3 py-2.5 text-sm font-medium text-slate-600 transition-all duration-200 hover:translate-x-0.5 hover:border-red-300 hover:bg-red-50 hover:text-red-700'
+                  : 'group flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-red-500 px-3 text-sm font-semibold text-white transition-colors duration-200 hover:bg-red-600 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-500'
               }
             >
               <LogOut
                 size={collapsed ? 16 : 15}
-                className={`shrink-0 transition-colors ${collapsed ? 'text-slate-400 group-hover:text-red-500' : 'text-slate-400 group-hover:text-red-500'}`}
+                className={`shrink-0 transition-colors ${collapsed ? 'text-slate-400 group-hover:text-red-500' : 'text-white group-hover:text-white'}`}
               />
               {!collapsed && (
                 <span className="flex items-center gap-2">
                   Logout
-                  <span className="rounded-full bg-slate-200 px-2 py-px text-[10px] font-medium text-slate-500 transition-colors group-hover:bg-red-200 group-hover:text-red-800">
+                  {/* <span className="rounded-full bg-slate-200 px-2 py-px text-[10px] font-medium text-slate-500 transition-colors group-hover:bg-red-200 group-hover:text-red-800">
                     secure
-                  </span>
+                  </span> */}
                 </span>
               )}
             </button>

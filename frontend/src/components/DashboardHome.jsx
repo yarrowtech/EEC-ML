@@ -1,22 +1,23 @@
-import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import React, { useMemo, useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { LineChart, Line, XAxis, YAxis, Tooltip as ReTooltip, Legend, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { motion as Motion, AnimatePresence } from 'framer-motion';
 import {
   BookOpen, ClipboardList, CalendarDays, Compass, CalendarCheck, FileText,
-  Bell, MessageSquare, ChevronLeft, ChevronRight, Pause, Play, Clock,
+  Bell, MessageSquare, ChevronLeft, ChevronRight, Pause, Play, Clock, MapPin,
+  GraduationCap, Brain, Target, BarChart3, FileBadge, Video, Trophy, Star,
 } from 'lucide-react';
-import CourseProgress from './CourseProgress';
-import AchievementCard from './AchievementCard';
-import CalendarWidget from './CalendarWidget';
+import { getRankedPages } from '../utils/studentPageUsage';
+import { getStudentModuleNotificationCount } from '../utils/moduleNotificationUtils';
 import QuickStats from './QuickStats';
-import RecommendationWidget from './RecommendationWidget';
 import EmptyState from './EmptyState';
 import { Skeleton } from './ui/skeleton';
-import { fetchCachedJson } from '../utils/studentApiCache';
+import { fetchCachedJson, peekCachedJson } from '../utils/studentApiCache';
+import { STUDENT_API_BASE, STUDENT_DASHBOARD_TTL_MS } from '../utils/studentDashboardPrefetch';
 import { useStudentDashboard } from './StudentDashboardContext';
+import FileTypeIcon, { fileKindOf } from './FileTypeIcon';
 
-const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '');
+const API_BASE = STUDENT_API_BASE;
 
 /** Small inline "this widget failed to load" card with a retry affordance, so a
  *  backend error on a dashboard analytics endpoint is visible instead of the
@@ -24,7 +25,7 @@ const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000').repla
 const CardError = ({ onRetry, label }) => (
   <div className="rounded-2xl border border-amber-100 bg-white p-4 shadow-sm">
     <p className="text-sm font-bold text-[#0f172a]">{label}</p>
-    <p className="mt-1 text-xs text-[#8e9aaf]">Couldn&apos;t load this right now.</p>
+    <p className="mt-1 text-xs text-[#64748b]">Couldn&apos;t load this right now.</p>
     <button
       type="button"
       onClick={onRetry}
@@ -38,18 +39,26 @@ const CardError = ({ onRetry, label }) => (
 /** Fetch-with-state hook for the dashboard cards: tracks loading + error and
  *  exposes a reload() the CardError button calls. */
 const useCardData = (url, pick) => {
-  const [state, setState] = useState({ data: null, loading: true, error: false });
+  // Seed from the last cached payload (even if stale) so cards paint instantly;
+  // the effect below then revalidates in the background.
+  const [state, setState] = useState(() => {
+    const cached = peekCachedJson(url);
+    return cached
+      ? { data: pick(cached), loading: false, error: false }
+      : { data: null, loading: true, error: false };
+  });
   const [nonce, setNonce] = useState(0);
   useEffect(() => {
     let alive = true;
-    setState((s) => ({ ...s, loading: true, error: false }));
-    fetchCachedJson(url, { ttlMs: 5 * 60 * 1000, forceRefresh: nonce > 0 })
+    setState((s) => (s.data != null ? { ...s, error: false } : { ...s, loading: true, error: false }));
+    fetchCachedJson(url, { ttlMs: STUDENT_DASHBOARD_TTL_MS, forceRefresh: nonce > 0 })
       .then((r) => { if (alive) setState({ data: pick(r), loading: false, error: false }); })
       .catch((err) => {
         if (!alive) return;
         // An auth failure is already being handled globally — don't also show a retry card.
         if (err?.code === 'expired') return;
-        setState({ data: null, loading: false, error: true });
+        // Keep showing last-known data on a transient failure.
+        setState((s) => (s.data != null ? { ...s, loading: false } : { data: null, loading: false, error: true }));
       });
     return () => { alive = false; };
   }, [url, nonce]); // `pick` is a stable inline mapper per card — intentionally not a dep
@@ -69,17 +78,6 @@ const QUOTES = [
   { text: "Believe in yourself. You're capable of amazing things!" },
   { text: 'Champions are made from desire, dream, and vision!' },
 ];
-
-const getGreeting = () => {
-  const h = new Date().getHours();
-  if (h < 12) return 'Good Morning';
-  if (h < 17) return 'Good Afternoon';
-  return 'Good Evening';
-};
-
-const formatDate = () => new Date().toLocaleDateString('en-GB', {
-  day: '2-digit', month: 'short', year: 'numeric',
-});
 
 /** Campus "hero" illustration — a flat SVG stand-in for a real campus photo so
  *  the hero card never depends on an uploaded asset being present. */
@@ -104,7 +102,7 @@ const CampusIllustration = () => (
 );
 
 const HeroCard = () => {
-  const { profile, loading } = useStudentDashboard();
+  const { profile, classTeacher, loading } = useStudentDashboard();
 
   const studentData = profile || {
     name: 'Student', username: '', grade: '', section: '',
@@ -127,64 +125,104 @@ const HeroCard = () => {
     : (nameParts[0]?.[0] || 'S')).toUpperCase();
 
   const tags = [
-    displayClass ? `Class ${displayClass}` : null,
-    displaySection || null,
+    displayClass ? `Class ${displayClass}${displaySection ? ` - ${displaySection}` : ''}` : (displaySection || null),
     displayRoll ? `Roll ${displayRoll}` : null,
     displayCampus || null,
+    classTeacher?.name ? `Class Teacher: ${classTeacher.name}` : null,
   ].filter(Boolean);
 
   if (loading) {
-    return <Skeleton className="h-[280px] w-full rounded-[28px]" />;
+    return <Skeleton className="h-[280px] w-full rounded-2xl" />;
   }
+
+  // With a cover photo the card goes dark so the details blend into the photo.
+  const hasCover = Boolean(profile?.schoolCoverImage);
 
   return (
     <Motion.div
       initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-      className="relative w-full overflow-hidden rounded-[28px] bg-white shadow-[0px_4px_20px_rgba(0,0,0,0.03),0px_1px_3px_rgba(0,0,0,0.05)]"
+      className={`relative flex h-full w-full flex-col overflow-hidden rounded-2xl ${hasCover ? 'bg-slate-800' : 'bg-white'} shadow-[0px_4px_20px_rgba(0,0,0,0.03),0px_1px_3px_rgba(0,0,0,0.05)]`}
     >
-      <div className="grid grid-cols-1 sm:grid-cols-2">
-        {/* Left: profile info */}
-        <div className="flex flex-col gap-3 p-6">
+      {hasCover && (
+        // Left side: the same photo, blurred (frosted) instead of solid black,
+        // so the student details sit on a soft backdrop.
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 hidden overflow-hidden sm:block">
+          <div className="absolute inset-0 scale-110 bg-cover bg-center blur-2xl" style={{ backgroundImage: `url(${profile.schoolCoverImage})` }} />
+          <div className="absolute inset-0 bg-slate-900/35" />
+        </div>
+      )}
+      {hasCover && (
+        // Photo fully clear on the right, fading on its left edge into the
+        // blurred backdrop behind the student details.
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 hidden w-[75%] overflow-hidden sm:block"
+          style={{
+            maskImage: 'linear-gradient(to right, transparent 0%, black 18%)',
+            WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 18%)',
+          }}
+        >
+          <div className="absolute inset-0 bg-cover bg-center" style={{ backgroundImage: `url(${profile.schoolCoverImage})` }} />
+          <div className="absolute inset-0 bg-linear-to-r from-slate-900/30 from-0% via-transparent via-35% to-transparent" />
+        </div>
+      )}
+      {hasCover && (
+        // Mobile: the cover photo fills the whole card; only the content block
+        // below gets a dark backing.
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-cover bg-center sm:hidden"
+          style={{ backgroundImage: `url(${profile.schoolCoverImage})` }}
+        >
+          {/* Black shade rising from the bottom edge, fading out toward the top */}
+          <div className="absolute inset-0 bg-linear-to-t from-black/85 via-black/40 to-transparent" />
+        </div>
+      )}
+      <div className="relative z-10 grid flex-1 grid-cols-1 sm:grid-cols-2">
+        {/* Left: profile info — centred on mobile, left-aligned from sm up */}
+        <div
+          className={`flex flex-col items-center gap-3 p-6 text-center sm:items-start sm:text-left md:max-lg:gap-2 md:max-lg:p-4 lg:gap-2 lg:p-4 ${
+            hasCover ? 'max-sm:m-3 max-sm:rounded-2xl max-sm:bg-slate-900/30 max-sm:p-5 max-sm:backdrop-blur-md max-sm:ring-1 max-sm:ring-white/20' : ''
+          }`}
+        >
           <div className="relative w-fit">
             {hasProfileImage ? (
               <img
                 src={profileImage}
                 alt=""
-                className="h-20 w-20 rounded-full border-[3px] border-gray-100 object-cover"
+                className="h-20 w-20 rounded-full border-[3px] border-gray-100 object-cover md:max-lg:h-14 md:max-lg:w-14 lg:h-16 lg:w-16"
                 onError={(e) => { e.target.style.display = 'none'; }}
               />
             ) : (
-              <div className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-gray-100 bg-[#eef2ff]">
-                <span className="select-none text-2xl font-bold text-[#4f46e5]">{initials}</span>
+              <div className="flex h-20 w-20 items-center justify-center rounded-full border-2 border-gray-100 bg-[#eef2ff] md:max-lg:h-14 md:max-lg:w-14 lg:h-16 lg:w-16">
+                <span className="select-none text-2xl font-bold text-[#4f46e5] md:max-lg:text-lg lg:text-xl">{initials}</span>
               </div>
             )}
-            <span className="absolute bottom-1 right-1 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-400" />
+            <span className="absolute bottom-1 right-1 h-3.5 w-3.5 rounded-full border-2 border-white bg-emerald-400 md:max-lg:bottom-0 md:max-lg:right-0 md:max-lg:h-3 md:max-lg:w-3" />
           </div>
 
-          <span className="w-fit rounded-full bg-[#eef2ff] px-3 py-1 text-xs font-semibold text-[#4f46e5]">
-            {formatDate()}
-          </span>
-
           <div>
-            <h1 className="text-2xl font-bold leading-tight tracking-tight text-[#0f172a]">
+            <h1 className={`text-2xl font-bold leading-tight tracking-tight md:max-lg:text-lg lg:text-xl ${hasCover ? 'text-white' : 'text-[#0f172a]'}`}>
               {studentData.name || 'Student'}
             </h1>
             {studentData.username && (
-              <p className="mt-0.5 text-xs text-[#9ca3af]">ID: {studentData.username}</p>
+              <p className={`mt-0.5 text-xs ${hasCover ? 'text-white/70' : 'text-[#9ca3af]'}`}>ID: {studentData.username}</p>
+            )}
+            {studentData.academicYear && (
+              <p className={`mt-0.5 text-xs font-medium ${hasCover ? 'text-white/80' : 'text-[#64748b]'}`}>
+                Academic Year {studentData.academicYear}
+              </p>
             )}
           </div>
 
-          <span className="w-fit rounded-full bg-[#eef2ff] px-4 py-1.5 text-sm font-semibold text-[#4f46e5]">
-            {getGreeting()}
-          </span>
-
           {tags.length > 0 && (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-1">
-              {tags.map((tag) => (
-                <span key={tag} className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4338ca]">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#6366f1]" />
+            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 pt-1 sm:justify-start">
+              {tags.map((tag, index) => (
+                <span key={tag} className={`inline-flex items-center gap-1.5 text-xs font-medium ${hasCover ? 'text-white/90' : 'text-[#4338ca]'}`}>
+                  {/* No dot before the first tag (the class) */}
+                  {index > 0 && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${hasCover ? 'bg-white/80' : 'bg-[#6366f1]'}`} />}
                   {tag}
                 </span>
               ))}
@@ -192,18 +230,26 @@ const HeroCard = () => {
           )}
         </div>
 
-        {/* Right: campus illustration */}
-        <div className="relative hidden min-h-[220px] sm:block">
-          <CampusIllustration />
-          <div className="pointer-events-none absolute inset-0 bg-linear-to-l from-transparent via-white/0 to-white/60" />
-        </div>
+        {/* Right: campus illustration (only when the school has no cover photo) */}
+        {!hasCover && (
+          <div className="relative hidden min-h-[220px] sm:block md:max-lg:min-h-[140px] lg:min-h-[160px]">
+            <CampusIllustration />
+            <div className="pointer-events-none absolute inset-0 bg-linear-to-l from-transparent via-white/0 to-white/60" />
+          </div>
+        )}
+      </div>
+      {/* Daily Boost sits inside the card; over the photo a soft bottom shade keeps the white text readable. */}
+      <div className={`relative z-10 px-6 pb-4 pt-2 md:max-lg:px-4 md:max-lg:pb-3 md:max-lg:pt-0 lg:px-4 lg:pb-3 lg:pt-0 ${hasCover ? 'bg-linear-to-t from-black/70 to-transparent' : ''}`}>
+        <DailyBoost dark={hasCover} />
       </div>
     </Motion.div>
   );
 };
 
 // ── Daily boost quote carousel ──────────────────────────────────────────
-const DailyBoost = () => {
+/** Rotating quote strip. Rendered inside the hero card (no own background);
+ *  `dark` switches to light text for the black cover-photo card. */
+const DailyBoost = ({ dark = false }) => {
   const [current, setCurrent] = useState(0);
   const [playing, setPlaying] = useState(true);
   const [direction, setDirection] = useState(1);
@@ -226,13 +272,24 @@ const DailyBoost = () => {
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-4 rounded-2xl bg-white p-4 shadow-sm">
-      <div className="flex shrink-0 items-center gap-2.5">
-        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#eef2ff] text-[#4f46e5]">⚡</span>
-        <span className="text-xs font-bold uppercase tracking-wide text-[#6b7280]">Daily Boost</span>
+    <div className="flex flex-col items-center gap-2 sm:flex-row sm:flex-wrap sm:gap-3">
+      <div className="hidden shrink-0 items-center gap-2.5 sm:flex">
+        <span className={`hidden h-7 w-7 items-center justify-center rounded-lg sm:flex ${dark ? 'bg-white/15' : 'bg-[#eef2ff] text-[#4f46e5]'}`}>⚡</span>
+        {/* <span className={`text-xs font-bold uppercase tracking-wide ${dark ? 'text-white/70' : 'text-[#6b7280]'}`}>Daily Boost</span> */}
       </div>
 
-      <div className="relative min-h-[24px] min-w-0 flex-1 overflow-hidden">
+      {/* Every quote is laid out invisibly in the same grid cell, so the box is
+          always as tall as the longest quote and never jumps between slides. */}
+      <div className="relative grid w-full min-w-0 overflow-hidden sm:w-auto sm:flex-1">
+        {QUOTES.map((quote) => (
+          <p
+            key={quote.text}
+            aria-hidden="true"
+            className="invisible col-start-1 row-start-1 text-center text-sm leading-snug sm:text-left"
+          >
+            {quote.text}
+          </p>
+        ))}
         <AnimatePresence custom={direction} mode="wait">
           <Motion.p
             key={current}
@@ -242,33 +299,23 @@ const DailyBoost = () => {
             animate="center"
             exit="exit"
             transition={{ duration: 0.22, ease: 'easeInOut' }}
-            className="flex items-center gap-2 truncate text-sm text-[#374151]"
+            className={`col-start-1 row-start-1 self-center text-center text-sm leading-snug sm:text-left ${dark ? 'text-white' : 'text-[#374151]'}`}
           >
-            <BookOpen size={16} className="shrink-0 text-[#4f46e5]" />
             {QUOTES[current].text}
           </Motion.p>
         </AnimatePresence>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        <button type="button" onClick={() => go(-1)} aria-label="Previous" className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 text-gray-500 hover:bg-gray-50">
+      <div className="flex shrink-0 items-center justify-center gap-1.5">
+        <button type="button" onClick={() => go(-1)} aria-label="Previous" className={`flex h-7 w-7 items-center justify-center rounded-full border ${dark ? 'border-white/30 text-white hover:bg-white/10' : 'border-gray-200 text-gray-500 hover:bg-gray-50'}`}>
           <ChevronLeft size={15} />
         </button>
-        <button type="button" onClick={() => setPlaying((p) => !p)} aria-label={playing ? 'Pause' : 'Play'} className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 text-gray-500 hover:bg-gray-50">
+        <button type="button" onClick={() => setPlaying((p) => !p)} aria-label={playing ? 'Pause' : 'Play'} className={`flex h-7 w-7 items-center justify-center rounded-full border ${dark ? 'border-white/30 text-white hover:bg-white/10' : 'border-gray-200 text-gray-500 hover:bg-gray-50'}`}>
           {playing ? <Pause size={14} /> : <Play size={14} />}
         </button>
-        <button type="button" onClick={() => go(1)} aria-label="Next" className="flex h-8 w-8 items-center justify-center rounded-full border border-gray-200 text-gray-500 hover:bg-gray-50">
+        <button type="button" onClick={() => go(1)} aria-label="Next" className={`flex h-7 w-7 items-center justify-center rounded-full border ${dark ? 'border-white/30 text-white hover:bg-white/10' : 'border-gray-200 text-gray-500 hover:bg-gray-50'}`}>
           <ChevronRight size={15} />
         </button>
-        <div className="ml-1 hidden items-center gap-1 sm:flex">
-          {QUOTES.map((_, i) => (
-            <span
-              key={i}
-              className="h-1.5 rounded-full transition-all"
-              style={{ width: i === current ? 16 : 6, backgroundColor: i === current ? '#4f46e5' : '#e5e7eb' }}
-            />
-          ))}
-        </div>
       </div>
     </div>
   );
@@ -281,6 +328,34 @@ const normalizeValue = (value) => String(value ?? '').trim().toLowerCase();
 
 const isBreakSession = (session) =>
   normalizeValue(session?.subject || session?.course || session?.title) === 'break';
+
+const SCHEDULE_PREVIEW_COUNT = 3;
+
+// "HH:MM" / "H:MM AM" → minutes since midnight (null if unparseable).
+const toMinutes = (value) => {
+  const match = String(value || '').trim().match(/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i);
+  if (!match) return null;
+  let hours = Number(match[1]);
+  const meridiem = match[3]?.toLowerCase();
+  if (meridiem === 'pm' && hours < 12) hours += 12;
+  if (meridiem === 'am' && hours === 12) hours = 0;
+  return hours * 60 + Number(match[2]);
+};
+
+// minutes since midnight → "10:00 am"
+const formatClock = (minutes) => {
+  if (minutes === null) return '';
+  const h24 = Math.floor(minutes / 60) % 24;
+  const mm = String(minutes % 60).padStart(2, '0');
+  const h12 = h24 % 12 || 12;
+  return `${h12}:${mm} ${h24 < 12 ? 'am' : 'pm'}`;
+};
+
+const sessionStartMinutes = (session) =>
+  toMinutes(session.startTime || (session.time ? session.time.split('-')[0] : ''));
+
+const sessionEndMinutes = (session) =>
+  toMinutes(session.endTime || (session.time ? session.time.split('-')[1] : ''));
 
 const TodaySchedule = ({ setActiveView }) => {
   const { profile } = useStudentDashboard();
@@ -309,17 +384,48 @@ const TodaySchedule = ({ setActiveView }) => {
 
     return filtered
       .slice()
-      .sort((a, b) => (Number(a.period) || 999) - (Number(b.period) || 999))
-      .slice(0, 6);
+      .sort((a, b) => (Number(a.period) || 999) - (Number(b.period) || 999));
   }, [rawSchedule, profile]);
 
+  // Show the first few periods; "More" reveals the rest inside a scrollable list.
+  const [expanded, setExpanded] = useState(false);
+  const listRef = useRef(null);
+  const hiddenCount = Math.max(0, todaySessions.length - SCHEDULE_PREVIEW_COUNT);
+  const visibleSessions = expanded ? todaySessions : todaySessions.slice(0, SCHEDULE_PREVIEW_COUNT);
+  // Height of the collapsed list. When expanded the list is capped to it and
+  // scrolls, so the card (and the cards beside it in the row) never grow.
+  const [collapsedHeight, setCollapsedHeight] = useState(null);
+
+  // Current time in minutes, refreshed every minute so periods flip to
+  // "Completed" while the dashboard stays open.
+  const [nowMinutes, setNowMinutes] = useState(() => {
+    const d = new Date();
+    return d.getHours() * 60 + d.getMinutes();
+  });
+  useEffect(() => {
+    const id = setInterval(() => {
+      const d = new Date();
+      setNowMinutes(d.getHours() * 60 + d.getMinutes());
+    }, 60 * 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const toggleExpanded = () => {
+    if (!expanded && listRef.current) setCollapsedHeight(listRef.current.offsetHeight);
+    setExpanded((v) => !v);
+  };
+
+  useEffect(() => {
+    if (!expanded || !listRef.current) return;
+    const nextItem = listRef.current.children[SCHEDULE_PREVIEW_COUNT];
+    if (nextItem) listRef.current.scrollTo({ top: nextItem.offsetTop, behavior: 'smooth' });
+  }, [expanded]);
+
   return (
-    <div className="rounded-[28px] bg-white p-5 shadow-[0px_4px_20px_rgba(0,0,0,0.03),0px_1px_3px_rgba(0,0,0,0.05)]">
-      <div className="mb-4 flex items-center gap-2.5">
-        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#eef2ff] text-[#4f46e5]">
-          <CalendarDays size={18} />
-        </span>
-        <h2 className="text-base font-bold text-[#0f172a]">Today&apos;s Schedule</h2>
+    <div className="flex h-full flex-col rounded-2xl bg-white p-4 shadow-sm">
+      <div className="-mx-4 -mt-4 mb-3 flex items-center gap-2 rounded-t-2xl border-b border-gray-100 bg-gray-100 px-4 py-3">
+        <CalendarDays size={16} className="text-[#4f46e5]" aria-hidden="true" />
+        <h2 className="text-sm font-bold text-[#0f172a]">Today&apos;s Schedule</h2>
       </div>
 
       {error && <CardError label="Today's Schedule" onRetry={reload} />}
@@ -335,24 +441,65 @@ const TodaySchedule = ({ setActiveView }) => {
       )}
 
       {!error && !loading && todaySessions.length > 0 && (
-        <ol className="relative space-y-4 border-l-2 border-dashed border-gray-100 pl-5">
-          {todaySessions.map((session, i) => {
+        <ol
+          ref={listRef}
+          className={`relative space-y-2.5 border-l-2 border-dashed border-gray-300 pl-5 ${expanded ? 'overflow-y-auto pr-1' : ''}`}
+          style={expanded && collapsedHeight ? { maxHeight: collapsedHeight } : undefined}
+        >
+          {visibleSessions.map((session, i) => {
             const subject = session.subject?.name || session.subject || session.course || session.title || 'Class';
-            const timeLabel = session.startTime || (session.time ? session.time.split('-')[0].trim() : '');
+            const startLabel = formatClock(sessionStartMinutes(session));
+            const endLabel = formatClock(sessionEndMinutes(session));
+            const timeLabel = startLabel && endLabel
+              ? `${startLabel} - ${endLabel}`
+              : (startLabel || endLabel || session.time || '');
+            const teacherName = isBreakSession(session) ? '' : String(session.instructor || session.teacher?.name || session.teacherName || '').trim();
+            const showTeacher = teacherName && !['-', 'tba'].includes(teacherName.toLowerCase());
             const isBreak = isBreakSession(session);
+            const endMinutes = sessionEndMinutes(session);
+            const startMinutes = sessionStartMinutes(session);
+            const isCompleted = endMinutes !== null && nowMinutes >= endMinutes;
+            // The period running right now gets a highlighted row and a NOW badge.
+            const isNow = startMinutes !== null && endMinutes !== null && nowMinutes >= startMinutes && nowMinutes < endMinutes;
+            const location = isBreak ? '' : [
+              session.building,
+              session.floor,
+              session.room ? `Room ${session.room}` : '',
+            ].filter(Boolean).join(' · ');
             return (
-              <li key={`${subject}-${i}`} className="relative">
-                <span className={`absolute -left-[26px] top-1 h-2.5 w-2.5 rounded-full ring-4 ring-white ${isBreak ? 'bg-gray-300' : 'bg-[#6366f1]'}`} />
+              <li key={`${subject}-${i}`} className={`relative ${isNow ? '-ml-2 rounded-xl bg-[#eef2ff] py-1.5 pl-2 pr-1.5 ring-1 ring-[#c7d2fe]' : ''}`} aria-current={isNow ? 'time' : undefined}>
+                <span className={`absolute top-1 h-2.5 w-2.5 rounded-full ring-4 ${isNow ? '-left-[18px] top-3 animate-pulse bg-rose-500 ring-[#eef2ff]' : '-left-[26px] ring-white'} ${isNow ? '' : isBreak ? 'bg-gray-300' : 'bg-[#6366f1]'}`} />
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <p className="flex items-center gap-1.5 text-xs font-medium text-gray-400">
+                    <p className={`flex items-center gap-1.5 text-[11.5px] font-medium ${isNow ? 'text-[#4338ca]' : 'text-gray-500'}`}>
                       <Clock size={11} /> {timeLabel || '—'}
                     </p>
-                    <p className="truncate text-sm font-semibold text-[#0f172a]">{subject}</p>
+                    <p className="flex min-w-0 items-center gap-1.5">
+                      <span className={`truncate text-[13px] font-semibold ${isCompleted ? 'text-gray-500' : 'text-[#0f172a]'}`}>{subject}</span>
+                      {showTeacher && (
+                        <>
+                          <span className="h-3 w-px shrink-0 bg-gray-300" aria-hidden="true" />
+                          <span className="truncate text-[11.5px] font-medium text-gray-600">{teacherName}</span>
+                        </>
+                      )}
+                    </p>
+                    {location && (
+                      <p className="flex items-center gap-1 truncate text-[11.5px] text-gray-600">
+                        <MapPin size={11} className="shrink-0" /> {location}
+                      </p>
+                    )}
                   </div>
-                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${isBreak ? 'bg-gray-100 text-gray-500' : 'bg-[#eef2ff] text-[#4f46e5]'}`}>
-                    {isBreak ? 'Break' : `Period ${session.period || i + 1}`}
-                  </span>
+                  {isNow ? (
+                    <span className="flex shrink-0 items-center gap-1 rounded-full bg-rose-500 px-2 py-0.5 text-[11px] font-extrabold tracking-wide text-white shadow-sm shadow-rose-500/30">
+                      <span className="h-1.5 w-1.5 animate-ping rounded-full bg-white" />NOW
+                    </span>
+                  ) : (
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                      isCompleted ? 'bg-emerald-500 text-white' : isBreak ? 'bg-gray-500 text-gray-100' : 'bg-[#4f46e5] text-white'
+                    }`}>
+                      {isCompleted ? 'Completed' : isBreak ? 'Break' : `Period ${session.period || i + 1}`}
+                    </span>
+                  )}
                 </div>
               </li>
             );
@@ -360,37 +507,224 @@ const TodaySchedule = ({ setActiveView }) => {
         </ol>
       )}
 
-      <button
-        type="button"
-        onClick={() => setActiveView?.('routine')}
-        className="mt-4 flex w-full items-center justify-end gap-1 text-xs font-bold text-[#4f46e5] hover:underline"
-      >
-        View Full Timetable <ChevronRight size={14} />
-      </button>
+      <div className="mt-auto flex items-center justify-between gap-2 pt-4">
+        {hiddenCount > 0 ? (
+          <button
+            type="button"
+            onClick={toggleExpanded}
+            aria-expanded={expanded}
+            className="rounded-full bg-[#eef2ff] px-3 py-1 text-xs font-bold text-[#4f46e5] hover:bg-[#e0e7ff]"
+          >
+            {expanded ? 'Show less' : `+${hiddenCount} more`}
+          </button>
+        ) : <span />}
+        <button
+          type="button"
+          onClick={() => setActiveView?.('routine')}
+          className="flex items-center gap-1 text-xs font-bold text-[#4f46e5] hover:underline"
+        >
+          Full Timetable <ChevronRight size={14} />
+        </button>
+      </div>
     </div>
   );
 };
 
 // ── Quick links ───────────────────────────────────────────────────────────
-const QuickLinks = ({ setActiveView }) => {
-  const { unreadChatCount } = useStudentDashboard();
+// ── Smart Learning reminders (missed / unfinished work) ─────────────────
+// Small progress ring for a reminder (0–100).
+const ReminderRing = ({ value, color }) => {
+  const r = 15;
+  const c = 2 * Math.PI * r;
+  return (
+    <div className="relative h-10 w-10 shrink-0">
+      <svg viewBox="0 0 36 36" className="h-10 w-10 -rotate-90">
+        <circle cx="18" cy="18" r={r} fill="none" stroke="#eef2f7" strokeWidth="3.5" />
+        <circle cx="18" cy="18" r={r} fill="none" stroke={color} strokeWidth="3.5" strokeLinecap="round" strokeDasharray={c} strokeDashoffset={c * (1 - Math.min(100, value) / 100)} />
+      </svg>
+      <span className="absolute inset-0 flex items-center justify-center text-[10.5px] font-bold text-[#0f172a]">{value}%</span>
+    </div>
+  );
+};
 
-  const links = [
-    { key: 'attendance', label: 'Attendance', icon: CalendarCheck, color: 'bg-emerald-50 text-emerald-600' },
-    { key: 'exams', label: 'Exams', icon: FileText, color: 'bg-indigo-50 text-indigo-600' },
-    { key: 'lesson-plan-status', label: 'Syllabus', icon: BookOpen, color: 'bg-sky-50 text-sky-600' },
-    { key: 'holidays', label: 'Holidays', icon: CalendarDays, color: 'bg-amber-50 text-amber-600' },
-    { key: 'noticeboard', label: 'Notice Board', icon: Bell, color: 'bg-rose-50 text-rose-600' },
-    { key: 'chat', label: 'Messages', icon: MessageSquare, color: 'bg-blue-50 text-blue-600', badge: unreadChatCount },
-  ];
+const chapterLabel = (chapter) => {
+  const n = String(chapter || '').match(/(\d+)/);
+  return n ? `Chapter ${n[1]}` : String(chapter || '');
+};
+
+const SmartLearningReminders = ({ reminders }) => (
+  <section className="flex h-full flex-col rounded-2xl bg-white p-3 shadow-sm" aria-label="Smart Learning reminders">
+    <div className="-mx-3 -mt-3 mb-2 flex items-center justify-between gap-2 rounded-t-2xl border-b border-gray-100 bg-gray-100 px-3 py-2.5">
+      <p className="text-sm font-bold text-[#0f172a]">Smart Learning Reminders</p>
+      <Link to="/student/practice-papers" className="text-[11.5px] font-bold text-indigo-600 hover:text-indigo-700">View all →</Link>
+    </div>
+    {reminders.length === 0 ? (
+      <p className="mt-2 text-xs text-[#64748b]">No tryouts yet — your teachers' practice questions will show here.</p>
+    ) : (
+      <ul className="space-y-2">
+        {reminders.slice(0, 2).map((reminder) => {
+          const onTrack = reminder.progress >= 70;
+          const tone = onTrack
+            ? { tag: 'bg-emerald-50 text-emerald-700', ring: '#10b981', btn: 'bg-emerald-600 hover:bg-emerald-700', label: 'On track', action: 'Continue' }
+            : reminder.status === 'not_started' && !reminder.progress
+              ? { tag: 'bg-red-500 text-white', ring: '#6366f1', btn: 'bg-indigo-600 hover:bg-indigo-700', label: 'New', action: 'Practise now' }
+              : { tag: 'bg-amber-50 text-amber-700', ring: '#f59e0b', btn: 'bg-amber-500 hover:bg-amber-600', label: 'Practise again', action: 'Practise' };
+          const heading = [reminder.subject || 'General', chapterLabel(reminder.chapter)].filter(Boolean).join(' · ');
+          return (
+            <li key={reminder.id} className="rounded-xl border border-gray-100 p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <p className="truncate text-[10.5px] font-semibold uppercase tracking-wide text-[#64748b]">{heading}</p>
+                <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-bold ${tone.tag}`}>{tone.label}</span>
+              </div>
+              <div className="mt-1.5 flex items-center gap-2.5">
+                <ReminderRing value={reminder.progress || 0} color={tone.ring} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-semibold text-[#0f172a]">{reminder.topic || reminder.title}</p>
+                  <p className="text-[11px] text-[#64748b]">{reminder.detail || `${reminder.kind} · based on learning progress`}</p>
+                </div>
+                <Link to={reminder.path} className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold text-white transition ${tone.btn}`}>{tone.action}</Link>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    )}
+  </section>
+);
+
+// ── Recent study materials (upright tablet: fills the space beside Quick Links) ──
+const MATERIALS_URL = `${STUDENT_API_BASE}/api/student/materials?page=1&limit=6`;
+const safeHttpUrl = (raw) => {
+  try {
+    const u = new URL(String(raw || ''));
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.href : '';
+  } catch {
+    return '';
+  }
+};
+
+const RecentMaterials = ({ className = '' }) => {
+  const [materials, setMaterials] = useState(() => peekCachedJson(MATERIALS_URL)?.data?.materials || []);
+  const [loading, setLoading] = useState(() => !peekCachedJson(MATERIALS_URL));
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchCachedJson(MATERIALS_URL, { ttlMs: 2 * 60 * 1000 })
+      .then(({ data }) => { if (!cancelled) setMaterials(Array.isArray(data?.materials) ? data.materials : []); })
+      .catch(() => {})
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  // One row per file, newest first.
+  const files = materials.flatMap((m) => (m.attachments || []).map((a) => ({
+    key: `${m._id}-${a.url || a.name}`,
+    name: a.name || m.chapterTitle || m.title || 'Study material',
+    subject: m.subjectName || '',
+    chapter: m.chapterTitle || m.topicTitle || '',
+    date: m.publishedAt || m.createdAt,
+    url: safeHttpUrl(a.url),
+    attachment: a,
+  }))).slice(0, 4);
 
   return (
-    <div className="rounded-[28px] bg-white p-5 shadow-[0px_4px_20px_rgba(0,0,0,0.03),0px_1px_3px_rgba(0,0,0,0.05)]">
-      <div className="mb-4 flex items-center gap-2.5">
-        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#eef2ff] text-[#4f46e5]">
-          <Compass size={18} />
-        </span>
-        <h2 className="text-base font-bold text-[#0f172a]">Quick Links</h2>
+    <div className={`flex h-full flex-col rounded-2xl bg-white p-4 shadow-sm ${className}`}>
+      <div className="-mx-4 -mt-4 mb-3 flex items-center justify-between gap-2 rounded-t-2xl border-b border-gray-100 bg-gray-100 px-4 py-3">
+        <h2 className="flex items-center gap-2 text-sm font-bold text-[#0f172a]"><BookOpen size={16} className="text-[#4f46e5]" aria-hidden="true" /> Recent Study Materials</h2>
+        <Link to="/student/study-materials" className="text-[11.5px] font-bold text-indigo-600 hover:text-indigo-700">View all →</Link>
+      </div>
+      {loading ? (
+        <div className="space-y-2">{[0, 1, 2].map((i) => <div key={i} className="h-10 animate-pulse rounded-lg bg-gray-100" />)}</div>
+      ) : files.length === 0 ? (
+        <p className="text-xs text-[#64748b]">No study materials shared yet.</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {files.map((f) => {
+            const content = (
+              <>
+                <FileTypeIcon kind={fileKindOf(f.attachment)} size={30} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[13px] font-semibold text-[#0f172a]">{f.name}</span>
+                  <span className="block truncate text-[11px] text-[#64748b]">{[f.subject, f.chapter].filter(Boolean).join(' · ')}</span>
+                </span>
+                {f.date && <span className="shrink-0 text-[10.5px] text-[#94a3b8]">{new Date(f.date).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</span>}
+              </>
+            );
+            return (
+              <li key={f.key}>
+                {f.url ? (
+                  <a href={f.url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2.5 rounded-lg p-1.5 transition hover:bg-gray-50">{content}</a>
+                ) : (
+                  <Link to="/student/study-materials" className="flex items-center gap-2.5 rounded-lg p-1.5 transition hover:bg-gray-50">{content}</Link>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+};
+
+// Shown (and fetched) only on an upright tablet: 768px – 1023px wide.
+const TABLET_PORTRAIT_QUERY = '(min-width: 768px) and (max-width: 1023.98px)';
+const useTabletPortrait = () => {
+  const get = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia(TABLET_PORTRAIT_QUERY).matches;
+  const [match, setMatch] = useState(get);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia(TABLET_PORTRAIT_QUERY);
+    const onChange = () => setMatch(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+  return match;
+};
+const TabletRecentMaterials = () => (useTabletPortrait() ? <RecentMaterials /> : null);
+
+// Every page that can appear as a quick link
+const QUICK_LINK_CATALOG = {
+  attendance: { label: 'Attendance', icon: CalendarCheck, color: 'bg-emerald-600' },
+  exams: { label: 'Exams', icon: FileText, color: 'bg-blue-600' },
+  'lesson-plan-status': { label: 'Syllabus', icon: BookOpen, color: 'bg-sky-500' },
+  holidays: { label: 'Holidays', icon: CalendarDays, color: 'bg-amber-500' },
+  noticeboard: { label: 'Notice Board', icon: Bell, color: 'bg-red-600' },
+  chat: { label: 'Messages', icon: MessageSquare, color: 'bg-indigo-600' },
+  'smart-learning-courses': { label: 'My Subjects', icon: GraduationCap, color: 'bg-violet-600' },
+  learning: { label: 'AI Tutor', icon: Brain, color: 'bg-fuchsia-600' },
+  'study-materials': { label: 'Materials', icon: BookOpen, color: 'bg-teal-600' },
+  assignments: { label: 'Assignments', icon: ClipboardList, color: 'bg-orange-500' },
+  'practice-papers': { label: 'Practice', icon: Target, color: 'bg-rose-500' },
+  results: { label: 'Results', icon: BarChart3, color: 'bg-cyan-600' },
+  routine: { label: 'Timetable', icon: Clock, color: 'bg-lime-600' },
+  'admit-cards': { label: 'Admit Cards', icon: FileBadge, color: 'bg-slate-600' },
+  meetings: { label: 'PTM', icon: Video, color: 'bg-pink-600' },
+  achievements: { label: 'Achievements', icon: Trophy, color: 'bg-yellow-500' },
+  'excuse-letter': { label: 'Leave Letters', icon: FileText, color: 'bg-purple-600' },
+  teacherfeedback: { label: 'Feedback', icon: Star, color: 'bg-amber-600' },
+};
+const DEFAULT_QUICK_LINKS = ['attendance', 'exams', 'lesson-plan-status', 'holidays', 'noticeboard', 'chat'];
+
+const QuickLinks = ({ setActiveView }) => {
+  const { unreadChatCount, notifications, moduleSeenState, chatSeenCount } = useStudentDashboard();
+  const countFor = (key) => getStudentModuleNotificationCount(notifications, key, unreadChatCount, moduleSeenState, chatSeenCount);
+
+  // Pages with something new first, then the student's most-used pages, then defaults
+  const links = useMemo(() => {
+    const keys = Object.keys(QUICK_LINK_CATALOG);
+    const withNews = keys.filter((k) => countFor(k) > 0);
+    const used = getRankedPages().filter((k) => QUICK_LINK_CATALOG[k]);
+    const order = [...new Set([...withNews, ...used, ...DEFAULT_QUICK_LINKS])].slice(0, 6);
+    return order.map((key) => ({ key, ...QUICK_LINK_CATALOG[key], badge: countFor(key) }));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notifications, moduleSeenState, unreadChatCount, chatSeenCount]);
+
+  return (
+    <div className="flex h-full flex-col rounded-2xl bg-white p-4 shadow-sm">
+      <div className="-mx-4 -mt-4 mb-3 flex items-center gap-2 rounded-t-2xl border-b border-gray-100 bg-gray-100 px-4 py-3">
+        <Compass size={16} className="text-[#4f46e5]" aria-hidden="true" />
+        <h2 className="text-sm font-bold text-[#0f172a]">Quick Links</h2>
+        <span className="ml-auto text-[10.5px] font-medium text-gray-500">Based on your activity</span>
       </div>
       <div className="grid grid-cols-3 gap-3">
         {links.map(({ key, label, icon: Icon, color, badge }) => (
@@ -401,14 +735,14 @@ const QuickLinks = ({ setActiveView }) => {
             className="relative flex flex-col items-center gap-2 rounded-2xl border border-gray-50 bg-gray-50/60 p-3 text-center transition-colors hover:bg-gray-100"
           >
             {badge > 0 && (
-              <span className="absolute right-2 top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+              <span className="absolute right-2 top-2 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[11.5px] font-bold text-white">
                 {badge > 9 ? '9+' : badge}
               </span>
             )}
-            <span className={`flex h-9 w-9 items-center justify-center rounded-xl ${color}`}>
-              <Icon size={17} />
+            <span className={`flex h-12 w-12 items-center justify-center rounded-xl text-white shadow-md ${color}`}>
+              <Icon size={24} />
             </span>
-            <span className="text-[11px] font-semibold leading-tight text-[#374151]">{label}</span>
+            <span className="text-[12.5px] font-semibold leading-tight text-[#374151]">{label}</span>
           </button>
         ))}
       </div>
@@ -464,82 +798,6 @@ const ProgressTrendChart = () => {
   );
 };
 
-// Same exponential-decay formula the backend uses for /api/spaced-repetition/retention
-// (see estimateRetention in spacedRepetitionRoutes.js) — swept over a day range to draw
-// an actual curve instead of the single-point snapshot the API returns.
-const FORGETTING_CURVE_COLORS = ['#dc2626', '#d97706', '#059669'];
-const forgettingCurvePoints = (intervalDays, maxDays) => Array.from({ length: maxDays + 1 }, (_, day) => ({
-  day, retention: Math.round(100 * Math.pow(0.9, day / (intervalDays || 1))),
-}));
-
-const ForgettingCurveChart = () => {
-  const { data: topics, loading, error, reload } = useCardData(
-    `${API_BASE}/api/spaced-repetition/retention`,
-    (r) => (r?.data || []).slice()
-  );
-
-  if (error) return <CardError label="Retention Forecast" onRetry={reload} />;
-
-  if (loading) {
-    return (
-      <div className="rounded-2xl border border-violet-100 bg-gradient-to-br from-violet-50 to-purple-50 p-4 shadow-sm">
-        <Skeleton className="h-5 w-32" />
-      </div>
-    );
-  }
-
-  if (!topics || !topics.length) {
-    return (
-      <div className="rounded-2xl border border-violet-100 bg-gradient-to-br from-violet-50 to-purple-50 p-4 shadow-sm flex items-center justify-between gap-3">
-        <div>
-          <p className="text-sm font-bold text-[#0f172a]">Retention Forecast</p>
-          <p className="mt-0.5 text-xs text-[#64748b]">Available in a week</p>
-        </div>
-        <ChevronRight size={16} className="shrink-0 text-[#a78bfa]" />
-      </div>
-    );
-  }
-
-  const tracked = [...topics]
-    .sort((a, b) => (a.estimatedRetention ?? 100) - (b.estimatedRetention ?? 100))
-    .slice(0, 3);
-  const maxDays = Math.max(21, ...tracked.map((t) => Math.ceil(t.daysSinceReview || 0) + 3));
-
-  const chartData = Array.from({ length: maxDays + 1 }, (_, day) => {
-    const point = { day };
-    tracked.forEach((t) => {
-      point[t.topicTitle || t.subject] = forgettingCurvePoints(t.intervalDays, maxDays)[day].retention;
-    });
-    return point;
-  });
-
-  return (
-    <div className="rounded-2xl border border-violet-100 bg-gradient-to-br from-violet-50 to-purple-50 p-4 shadow-sm">
-      <p className="mb-1 text-sm font-bold text-[#0f172a]">Retention Forecast</p>
-      <p className="mb-3 text-xs text-[#64748b]">Estimated memory decay since your last review of each topic</p>
-      <ResponsiveContainer width="100%" height={180}>
-        <LineChart data={chartData} margin={{ top: 4, right: 8, left: -20, bottom: 0 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#e9d5ff" />
-          <XAxis dataKey="day" tick={{ fontSize: 10, fill: '#7c3aed' }} label={{ value: 'Days since review', position: 'insideBottom', offset: -2, fontSize: 10, fill: '#7c3aed' }} />
-          <YAxis tick={{ fontSize: 10, fill: '#7c3aed' }} domain={[0, 100]} />
-          <ReTooltip contentStyle={{ borderRadius: 8, fontSize: 12, border: '1px solid #e9d5ff' }} formatter={(v) => [`${v}%`, 'Retention']} />
-          <Legend wrapperStyle={{ fontSize: 11 }} />
-          {tracked.map((t, i) => (
-            <Line
-              key={t.topicTitle || t.subject || i}
-              type="monotone"
-              dataKey={t.topicTitle || t.subject}
-              stroke={FORGETTING_CURVE_COLORS[i % FORGETTING_CURVE_COLORS.length]}
-              strokeWidth={2.5}
-              dot={false}
-            />
-          ))}
-        </LineChart>
-      </ResponsiveContainer>
-    </div>
-  );
-};
-
 const CALIBRATION_META = {
   overconfident: { label: 'Overconfident', color: 'text-amber-700 bg-amber-100' },
   underconfident: { label: 'Underconfident', color: 'text-sky-700 bg-sky-100' },
@@ -564,7 +822,7 @@ const ConfidenceCalibrationCard = () => {
     <div className="rounded-2xl border border-rose-100 bg-gradient-to-br from-rose-50 to-pink-50 p-4 shadow-sm">
       <div className="mb-3 flex items-center justify-between">
         <p className="text-sm font-bold text-[#0f172a]">Confidence Calibration</p>
-        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${overall.color}`}>{overall.label}</span>
+        <span className={`rounded-full px-2 py-0.5 text-[11.5px] font-bold ${overall.color}`}>{overall.label}</span>
       </div>
       <p className="mb-3 text-xs text-[#64748b]">How your self-rated confidence compares to your actual mastery</p>
       <div className="space-y-2">
@@ -573,7 +831,7 @@ const ConfidenceCalibrationCard = () => {
           return (
             <div key={`${t.subject}-${t.topicId}`} className="flex items-center justify-between gap-2 rounded-lg bg-white/70 px-3 py-1.5">
               <span className="truncate text-xs font-semibold text-[#0f172a]">{t.topicTitle || t.topicId}</span>
-              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${meta.color}`}>{meta.label}</span>
+              <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11.5px] font-bold ${meta.color}`}>{meta.label}</span>
             </div>
           );
         })}
@@ -611,59 +869,14 @@ const LearningStyleCard = () => {
         <span className="text-2xl">{meta.emoji}</span>
         <div>
           <p className="text-sm font-bold text-[#0f172a]">{meta.label}</p>
-          <p className="text-[11px] text-[#8e9aaf]">{profile.confidence}% of your recent sessions</p>
+          <p className="text-[12.5px] text-[#64748b]">{profile.confidence}% of your recent sessions</p>
         </div>
       </div>
       {profile.selfReported && profile.agreesWithSelfReport === false && (
-        <p className="mt-2 text-[11px] text-[#64748b]">
+        <p className="mt-2 text-[12.5px] text-[#64748b]">
           You told us you prefer <strong>{LEARNING_STYLE_META[profile.selfReported]?.label || profile.selfReported}</strong> — worth trying those modes more often!
         </p>
       )}
-    </div>
-  );
-};
-
-const BELONGING_BAND_META = {
-  isolated: { label: 'Just getting started', color: 'text-slate-600 bg-slate-100' },
-  low: { label: 'Getting involved', color: 'text-amber-700 bg-amber-100' },
-  moderate: { label: 'Active in the community', color: 'text-sky-700 bg-sky-100' },
-  active: { label: 'Community champion', color: 'text-emerald-700 bg-emerald-100' },
-};
-
-// Social / belonging — participation in the Alcove peer community (posts,
-// comments, likes) as a light-touch nudge toward staying connected with
-// classmates. See backend/services/belongingService.js.
-const BelongingCard = () => {
-  const { data: profile, loading, error, reload } = useCardData(
-    `${API_BASE}/api/belonging/me`,
-    (r) => r?.data || null
-  );
-
-  if (error) return <CardError label="Community" onRetry={reload} />;
-  if (loading || !profile) return null;
-
-  const meta = BELONGING_BAND_META[profile.band] || BELONGING_BAND_META.isolated;
-
-  return (
-    <div className="rounded-2xl border border-fuchsia-100 bg-gradient-to-br from-fuchsia-50 to-pink-50 p-4 shadow-sm">
-      <div className="mb-3 flex items-center justify-between">
-        <p className="text-sm font-bold text-[#0f172a]">Community</p>
-        <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${meta.color}`}>{meta.label}</span>
-      </div>
-      <div className="grid grid-cols-3 gap-2 text-center">
-        <div className="rounded-lg bg-white/70 px-2 py-2">
-          <p className="text-lg font-bold text-[#0f172a]">{profile.postsAuthored}</p>
-          <p className="text-[10px] text-[#8e9aaf]">Posts</p>
-        </div>
-        <div className="rounded-lg bg-white/70 px-2 py-2">
-          <p className="text-lg font-bold text-[#0f172a]">{profile.commentsAuthored}</p>
-          <p className="text-[10px] text-[#8e9aaf]">Comments</p>
-        </div>
-        <div className="rounded-lg bg-white/70 px-2 py-2">
-          <p className="text-lg font-bold text-[#0f172a]">{profile.likesReceived}</p>
-          <p className="text-[10px] text-[#8e9aaf]">Likes received</p>
-        </div>
-      </div>
     </div>
   );
 };
@@ -687,154 +900,20 @@ const HelpSeekingCard = () => {
       <div className="grid grid-cols-3 gap-2 text-center">
         <div className="rounded-lg bg-white/70 px-2 py-2">
           <p className="text-lg font-bold text-[#0f172a]">{profile.homeworkHelpUsed}</p>
-          <p className="text-[10px] text-[#8e9aaf]">Homework help</p>
+          <p className="text-[11.5px] text-[#64748b]">Homework help</p>
         </div>
         <div className="rounded-lg bg-white/70 px-2 py-2">
           <p className="text-lg font-bold text-[#0f172a]">{profile.misconceptionExplainerUsed}</p>
-          <p className="text-[10px] text-[#8e9aaf]">Mistakes explained</p>
+          <p className="text-[11.5px] text-[#64748b]">Mistakes explained</p>
         </div>
         <div className="rounded-lg bg-white/70 px-2 py-2">
           <p className="text-lg font-bold text-[#0f172a]">{profile.stuckSignals}</p>
-          <p className="text-[10px] text-[#8e9aaf]">Times stuck</p>
+          <p className="text-[11.5px] text-[#64748b]">Times stuck</p>
         </div>
       </div>
       {profile.topSubjects?.length > 0 && (
-        <p className="mt-2 text-[11px] text-[#64748b]">Most often in {profile.topSubjects[0].subject}</p>
+        <p className="mt-2 text-[12.5px] text-[#64748b]">Most often in {profile.topSubjects[0].subject}</p>
       )}
-    </div>
-  );
-};
-
-const computeStreak = (recentAttendance) => {
-  if (!Array.isArray(recentAttendance) || recentAttendance.length === 0) return 0;
-  const sorted = [...recentAttendance].sort((a, b) => new Date(b.date) - new Date(a.date));
-  let streak = 0;
-  for (const record of sorted) {
-    if (record.status === 'present') streak++;
-    else break;
-  }
-  return streak;
-};
-
-const STREAK_MILESTONES = [3, 5, 7, 10];
-
-const StreakTracker = () => {
-  const { recentAttendance, stats, loading } = useStudentDashboard();
-  const streak = useMemo(() => computeStreak(recentAttendance), [recentAttendance]);
-  const nextMilestone = STREAK_MILESTONES.find((m) => m > streak) || null;
-  const attPct = stats?.attendancePercentage ?? null;
-
-  if (loading) return null;
-  if (!recentAttendance?.length) return null;
-
-  const dots = recentAttendance
-    .slice()
-    .sort((a, b) => new Date(a.date) - new Date(b.date))
-    .slice(-7);
-
-  const streakLabel = streak === 0
-    ? 'Start your streak today!'
-    : streak === 1
-    ? '1 day streak 🔥'
-    : `${streak} day streak 🔥`;
-
-  return (
-    <div className="rounded-2xl border border-amber-100 bg-gradient-to-br from-amber-50 to-orange-50 p-4 flex flex-col sm:flex-row sm:items-center gap-3 shadow-sm">
-      {/* Streak badge */}
-      <div className="flex items-center gap-3">
-        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-100 to-orange-100 border border-amber-200">
-          <span className="text-2xl leading-none select-none">{streak >= 7 ? '🏆' : streak >= 3 ? '🔥' : '✨'}</span>
-        </div>
-        <div>
-          <p className="text-lg font-bold leading-tight text-[#0f172a]">{streakLabel}</p>
-          <p className="text-xs text-[#64748b]">
-            {nextMilestone
-              ? `${nextMilestone - streak} more day${nextMilestone - streak !== 1 ? 's' : ''} to reach ${nextMilestone}-day milestone`
-              : 'Incredible consistency! Keep it up!'}
-          </p>
-        </div>
-      </div>
-
-      {/* Day dots */}
-      <div className="flex items-center gap-1.5 sm:ml-auto">
-        {dots.map((record, i) => {
-          const isPresent = record.status === 'present';
-          const isLeave = record.status === 'leave';
-          return (
-            <div
-              key={record.date || i}
-              title={`${new Date(record.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} — ${record.status}`}
-              className={`h-7 w-7 rounded-full border-2 flex items-center justify-center text-xs font-bold transition-all ${
-                isPresent
-                  ? 'bg-emerald-100 border-emerald-200 text-emerald-700'
-                  : isLeave
-                  ? 'bg-blue-200 border-blue-300 text-blue-700'
-                  : 'bg-white border-red-200 text-red-400'
-              }`}
-            >
-              {isPresent ? '✓' : isLeave ? 'L' : '✗'}
-            </div>
-          );
-        })}
-        {attPct !== null && (
-          <span className="ml-1 rounded-full bg-amber-100 border border-amber-200 px-2.5 py-1 text-xs font-bold text-amber-800">
-            {attPct}%
-          </span>
-        )}
-      </div>
-    </div>
-  );
-};
-
-const tierColor = (score) => score >= 80 ? 'bg-emerald-200' : score >= 60 ? 'bg-amber-200' : 'bg-red-200';
-const tierText = (score) => score >= 80 ? 'text-emerald-700' : score >= 60 ? 'text-amber-700' : 'text-red-600';
-
-const MasteryTopicsCard = () => {
-  const { data, loading, error, reload } = useCardData(
-    `${API_BASE}/api/student-dashboard/mastery-topics`,
-    (r) => r?.data?.data || []
-  );
-  if (error) return <CardError label="Topic Mastery" onRetry={reload} />;
-  if (loading || !data || !data.length) return null;
-  return (
-    <div className="rounded-2xl border border-amber-100 bg-white p-4 shadow-sm">
-      <p className="mb-3 text-sm font-bold text-[#0f172a]">Topic Mastery</p>
-      <div className="space-y-2">
-        {data.slice(0, 6).map((t) => (
-          <div key={t.topicId}>
-            <div className="flex justify-between text-xs text-[#64748b] mb-1">
-              <span className="truncate max-w-[65%] font-medium">{t.topicTitle}</span>
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] text-[#8e9aaf]">{t.subject}</span>
-                <span className={`font-bold ${tierText(t.score)}`}>{t.score}%</span>
-              </div>
-            </div>
-            <div className="h-1.5 rounded-full bg-gray-100 overflow-hidden">
-              <div className={`h-full rounded-full ${tierColor(t.score)}`} style={{ width: `${t.score}%` }} />
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
-
-const LearningStreakCard = () => {
-  const { data, error, reload } = useCardData(
-    `${API_BASE}/api/student-dashboard/learning-streak`,
-    (r) => r?.data?.data || null
-  );
-  if (error) return <CardError label="Learning streak" onRetry={reload} />;
-  if (!data) return null;
-  return (
-    <div className="rounded-2xl border border-amber-100 bg-gradient-to-br from-amber-50 to-orange-50 px-4 py-3 shadow-sm flex items-center gap-3">
-      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-100 to-orange-100 border border-amber-200">
-        <span className="text-lg leading-none">{data.streak >= 7 ? '🏆' : data.streak >= 3 ? '⚡' : '📖'}</span>
-      </div>
-      <div>
-        <p className="text-sm font-bold text-[#0f172a]">{data.streak} day learning streak</p>
-        <p className="text-xs text-[#64748b]">{data.totalActiveDays} active days total</p>
-      </div>
     </div>
   );
 };
@@ -855,7 +934,7 @@ const TimeBySubjectCard = () => {
           <div key={d.subject}>
             <div className="flex justify-between text-xs text-[#64748b] mb-1">
               <span className="font-medium">{d.subject}</span>
-              <span className="text-[#8e9aaf]">{d.totalMinutes}m</span>
+              <span className="text-[#64748b]">{d.totalMinutes}m</span>
             </div>
             <div className="h-1.5 rounded-full bg-gray-100 overflow-hidden">
               <div className="h-full rounded-full bg-emerald-200" style={{ width: `${(d.totalMinutes / max) * 100}%` }} />
@@ -891,7 +970,7 @@ const FlashcardStatsCard = () => {
           </div>
         ))}
       </div>
-      <p className="mt-2 text-[10px] text-[#8e9aaf]">{data.totalAttempts} total flashcard attempts</p>
+      <p className="mt-2 text-[11.5px] text-[#64748b]">{data.totalAttempts} total flashcard attempts</p>
     </div>
   );
 };
@@ -899,10 +978,10 @@ const FlashcardStatsCard = () => {
 /** Full-grid placeholder shown on the first load, before the dashboard data
  *  resolves — keeps the page shape stable instead of a staggered pop-in. */
 const DashboardSkeleton = () => (
-  <div className="space-y-4 sm:space-y-6 p-4 sm:p-6" aria-hidden="true">
-    <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
-      <Skeleton className="h-[280px] rounded-[28px] lg:col-span-2" />
-      <Skeleton className="h-[280px] rounded-[28px]" />
+  <div className="space-y-3 p-3" aria-hidden="true">
+    <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+      <Skeleton className="h-[280px] rounded-2xl lg:col-span-2" />
+      <Skeleton className="h-[280px] rounded-2xl" />
     </div>
     <Skeleton className="h-16 w-full rounded-2xl" />
     <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -960,53 +1039,30 @@ const DashboardHome = ({ setActiveView }) => {
 
   if (loading) return <DashboardSkeleton />;
 
+  // 12px (p-3 / gap-3) everywhere — the same inset the floating sidebar and
+  // header use, so every card edge lines up with them.
   return (
-    <div className="relative space-y-4 p-4 sm:space-y-6 sm:p-6">
+    <div className="relative space-y-3 p-3">
       {/* Hero + Today's Schedule */}
-      <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
         <div className="lg:col-span-2">
           <HeroCard />
         </div>
-        <TodaySchedule setActiveView={setActiveView} />
+        {/* 2×2 stat cards stretch to the hero card's height */}
+        <QuickStats square />
       </div>
-
-      {smartLearningReminders.length > 0 && (
-        <section className="rounded-2xl border border-indigo-100 bg-indigo-50/70 p-4 shadow-sm" aria-label="Smart Learning reminders">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-bold text-indigo-950">Smart Learning reminders</p>
-              <p className="mt-1 text-xs text-indigo-700">You have unfinished learning work to pick up.</p>
-            </div>
-            <Link to="/student/smart-learning-courses" className="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700">Open Smart Learning</Link>
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {smartLearningReminders.slice(0, 3).map((reminder) => (
-              <span key={reminder.id} className="rounded-full bg-white px-3 py-1.5 text-xs font-semibold text-indigo-800">{reminder.kind}: {reminder.title}</span>
-            ))}
-          </div>
-        </section>
-      )}
 
       {isNewStudent ? (
         <FirstRunDashboard />
       ) : (
         <>
-          {/* Daily boost + Quick Links */}
-          <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
-            <div className="space-y-4 sm:space-y-6 lg:col-span-2">
-              <DailyBoost />
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <LearningStreakCard />
-                <ForgettingCurveChart />
-              </div>
-            </div>
+          {/* Smart Learning reminders + streak + Quick Links */}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+            <SmartLearningReminders reminders={smartLearningReminders} />
+            <TodaySchedule setActiveView={setActiveView} />
             <QuickLinks setActiveView={setActiveView} />
-          </div>
-
-          {/* Streaks — attendance and learning activity, side by side so they
-              read as two related metrics rather than a duplicated card. */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <StreakTracker />
+            {/* Upright tablet only: fills the empty space beside Quick Links in the 2-column grid */}
+            <TabletRecentMaterials />
           </div>
 
           {/* Progress Trend */}
@@ -1018,34 +1074,13 @@ const DashboardHome = ({ setActiveView }) => {
           {/* Learning style — detected content-format preference vs. self-report */}
           <LearningStyleCard />
 
-          {/* Social / belonging — Alcove peer community participation */}
-          <BelongingCard />
-
           {/* Help-seeking behaviour — the student's own pattern */}
           <HelpSeekingCard />
 
-          {/* Quick Stats */}
-          <QuickStats />
-
           {/* Learning-analytics cards — each renders only when it has data */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            <MasteryTopicsCard />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <TimeBySubjectCard />
             <FlashcardStatsCard />
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:gap-6 lg:grid-cols-3">
-            {/* Main Content - Left 2 columns */}
-            <div className="space-y-4 sm:space-y-6 lg:col-span-2">
-              <CourseProgress />
-              <AchievementCard />
-            </div>
-
-            {/* Sidebar - Right 1 column */}
-            <div className="space-y-4 sm:space-y-6">
-              <RecommendationWidget />
-              <CalendarWidget />
-            </div>
           </div>
         </>
       )}
@@ -1054,3 +1089,4 @@ const DashboardHome = ({ setActiveView }) => {
 };
 
 export default DashboardHome;
+export { RecentMaterials, TabletRecentMaterials };

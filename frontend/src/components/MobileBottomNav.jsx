@@ -1,67 +1,76 @@
 import React, { useState } from 'react';
 import {
-  Home, BookOpen, Calendar, CalendarDays, MessageCircle, CircleUserRound,
+  Home, FileBadge, BookOpen, Calendar, CalendarDays, MessageCircle, CircleUserRound,
   X, FileText, NotebookPen, Target, BarChart3, Users,
   Brain, Save, LogOut, GraduationCap, Bell, Heart, Zap,
-  ClipboardCheck, MoreHorizontal,
+  ClipboardCheck, FlaskConical, LayoutGrid, Star, Video, AlertOctagon, Activity, Trophy, CalendarClock,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import { motion as Motion, AnimatePresence } from 'framer-motion';
 import { AUTH_NOTICE, logoutAndRedirect } from '../utils/authSession';
 import { useStudentDashboard } from './StudentDashboardContext';
 import ConfirmDialog from './ConfirmDialog';
 import { getStudentModuleNotificationCount } from '../utils/moduleNotificationUtils';
 
-/* ─── Sub-menu definitions ─────────────────────────────────────────────── */
+/* ─── Sub-menu definitions — the same groups and pages as the desktop sidebar ── */
 const subMenus = {
   learn: {
-    title: 'Learn',
-    gradient: 'from-amber-500 to-orange-500',
+    title: 'Academics',
+    gradient: 'from-violet-600 to-indigo-600',
     items: [
-      { id: 'learning',                    name: 'Learning Hub',  icon: Brain,         color: 'bg-amber-500',  desc: 'Lessons & tutor' },
-      { id: 'assignments',                 name: 'Assignments',   icon: FileText,      color: 'bg-amber-600',  desc: 'Submit & track' },
-      { id: 'assignments-journal',         name: 'Journal',       icon: NotebookPen,   color: 'bg-amber-500',  desc: 'My notes' },
-      { id: 'assignments-academic-alcove', name: 'Community Wall', icon: Target,       color: 'bg-amber-600',  desc: 'Posts & polls' },
-      { id: 'results',                     name: 'Results',       icon: BarChart3,     color: 'bg-amber-500',  desc: 'Grades' },
-      { id: 'mastery',                     name: 'Mastery',       icon: Zap,           color: 'bg-amber-600',  desc: 'Topic strength' },
-      { id: 'error-analysis',              name: 'Error Analysis', icon: ClipboardCheck, color: 'bg-amber-500', desc: 'What to fix' },
+      { id: 'smart-learning-courses', name: 'My Subjects',      icon: GraduationCap,  color: 'bg-violet-500', desc: 'Chapters & lessons' },
+      { id: 'learning',               name: 'AI Tutor',         icon: Brain,          color: 'bg-violet-500', desc: 'Ask anything' },
+      { id: 'study-materials',        name: 'Study Materials',  icon: BookOpen,       color: 'bg-violet-500', desc: 'Notes & files' },
+      { id: 'assignments',            name: 'Assignments',      icon: FileText,       color: 'bg-violet-500', desc: 'Submit & track' },
+      { id: 'practice-papers',        name: 'Practice',         icon: ClipboardCheck, color: 'bg-violet-500', desc: 'Tryouts' },
+      { id: 'assignments-lab',        name: 'Virtual Lab',      icon: FlaskConical,   color: 'bg-violet-500', desc: 'Experiments' },
+      { id: 'assignments-journal',    name: 'Learning Journal', icon: NotebookPen,    color: 'bg-violet-500', desc: 'My notes' },
+      { id: 'results',                name: 'Results',          icon: BarChart3,      color: 'bg-violet-500', desc: 'Grades' },
     ],
   },
   school: {
-    title: 'School',
-    gradient: 'from-amber-500 to-orange-500',
+    title: 'School Life',
+    gradient: 'from-violet-600 to-indigo-600',
     items: [
-      { id: 'routine',            name: 'Timetable',    icon: Calendar,     color: 'bg-amber-500', desc: 'Class schedule' },
-      { id: 'attendance',         name: 'Attendance',   icon: Users,        color: 'bg-amber-600', desc: 'Track presence' },
-      { id: 'exams',              name: 'Exams',        icon: FileText,     color: 'bg-amber-500', desc: 'Exam routine' },
-      { id: 'lesson-plan-status', name: 'Syllabus',     icon: BookOpen,     color: 'bg-amber-600', desc: 'Course status' },
-      { id: 'holidays',           name: 'Holidays',     icon: CalendarDays, color: 'bg-amber-500', desc: 'Holiday list' },
-      { id: 'noticeboard',        name: 'Notice Board', icon: Bell,         color: 'bg-amber-600', desc: 'Announcements' },
+      { id: 'routine',            name: 'Class Timetable',   icon: Calendar,      color: 'bg-violet-500', desc: 'Class schedule' },
+      { id: 'attendance',         name: 'Attendance',        icon: Users,         color: 'bg-violet-500', desc: 'Track presence' },
+      { id: 'exams',              name: 'Examinations',      icon: FileText,      color: 'bg-violet-500', desc: 'Exam routine' },
+      { id: 'admit-cards',        name: 'Admit Cards',       icon: FileBadge,     color: 'bg-violet-500', desc: 'Download' },
+      { id: 'lesson-plan-status', name: 'Syllabus',          icon: BookOpen,      color: 'bg-violet-500', desc: 'Course status' },
+      { id: 'holidays',           name: 'Holidays & Events', icon: CalendarClock, color: 'bg-violet-500', desc: 'Holiday list' },
+      { id: 'noticeboard',        name: 'Notice Board',      icon: Bell,          color: 'bg-violet-500', desc: 'Announcements' },
     ],
   },
   more: {
     title: 'More',
-    gradient: 'from-amber-500 to-orange-500',
+    gradient: 'from-violet-600 to-indigo-600',
     items: [
-      { id: 'profile',       name: 'Profile',       icon: CircleUserRound, color: 'bg-amber-500', desc: 'Your account' },
-      { id: 'notifications', name: 'Notifications',  icon: Bell,            color: 'bg-amber-600', desc: 'Alerts' },
-      { id: 'teacherfeedback', name: 'Teacher Feedback', icon: BarChart3,   color: 'bg-amber-600', desc: 'For your teachers' },
-      { id: 'meetings',      name: 'Parent Meetings', icon: CalendarDays,   color: 'bg-amber-500', desc: 'PTM schedule' },
-      { id: 'excuse-letter', name: 'Excuse Letter',  icon: FileText,        color: 'bg-amber-600', desc: 'Request leave' },
-      { id: 'complaints',    name: 'Complaints',     icon: X,               color: 'bg-amber-500', desc: 'Raise an issue' },
-      { id: 'wellbeing',     name: 'Wellbeing',      icon: Heart,           color: 'bg-amber-600', desc: 'Check-in & health' },
-      { id: 'achievements',  name: 'Achievements',   icon: Target,          color: 'bg-amber-500', desc: 'Badges earned' },
-      { id: 'logout',        name: 'Logout',         icon: LogOut,          color: 'bg-red-500',   desc: 'Sign out', action: 'logout' },
+      // Communication
+      { id: 'teacherfeedback', name: 'Teacher Feedback',        icon: Star,          color: 'bg-violet-500', desc: 'For your teachers' },
+      { id: 'meetings',        name: 'PTM', icon: Video,         color: 'bg-violet-500', desc: 'PTM schedule' },
+      { id: 'excuse-letter',   name: 'Leave Letters',           icon: FileText,      color: 'bg-violet-500', desc: 'Request leave' },
+      { id: 'complaints',      name: 'Complaints & Support',    icon: AlertOctagon,  color: 'bg-violet-500', desc: 'Raise an issue' },
+      // Wellbeing & Development
+      { id: 'wellbeing',       name: 'Emotional Wellbeing',     icon: Heart,         color: 'bg-violet-500', desc: 'Check-in' },
+      { id: 'health',          name: 'Health Records',          icon: Activity,      color: 'bg-violet-500', desc: 'Health' },
+      { id: 'achievements',    name: 'Achievements',            icon: Trophy,        color: 'bg-violet-500', desc: 'Certificates' },
+      // Community
+      { id: 'assignments-academic-alcove', name: 'Community Wall', icon: Target,     color: 'bg-violet-500', desc: 'Posts & polls' },
     ],
   },
 };
 
+// Each app icon gets its own colour (cycled), like a phone home screen
+const ICON_PALETTE = ['bg-violet-500', 'bg-sky-500', 'bg-emerald-500', 'bg-rose-500', 'bg-amber-500', 'bg-indigo-500', 'bg-teal-500', 'bg-pink-500', 'bg-orange-500', 'bg-cyan-500', 'bg-lime-600', 'bg-fuchsia-500'];
+
 /* ─── Bottom-nav tab definitions (5 tabs — the rest live under "More") ──── */
 const navItems = [
   { id: 'dashboard', label: 'Home',     icon: Home,          path: '/student' },
-  { id: 'learn',     label: 'Learn',    icon: GraduationCap, subMenu: 'learn' },
-  { id: 'school',    label: 'School',   icon: BookOpen,      subMenu: 'school' },
+  { id: 'learn',     label: 'Academics', icon: GraduationCap, subMenu: 'learn' },
+  { id: 'school',    label: 'School',    icon: BookOpen,      subMenu: 'school' },
   { id: 'chat',      label: 'Messages', icon: MessageCircle, path: '/student/chat' },
-  { id: 'more',      label: 'More',     icon: MoreHorizontal, subMenu: 'more' },
+  // More = only the pages that have no tab of their own in this bar
+  { id: 'more',      label: 'More',     icon: LayoutGrid,    subMenu: 'more' },
 ];
 
 // Every view served by the Learning hub — legacy ids keep deep links alive.
@@ -83,14 +92,23 @@ const isViewInSubMenu = (menuKey, activeView) => {
 const MobileBottomNav = ({ activeView, onSaveJournal }) => {
   const navigate = useNavigate();
   const [openMenu, setOpenMenu] = useState(null);
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   // Shared with Sidebar via StudentDashboardContext — see its comment for why
   // this used to be a second independent poller.
-  const { unreadChatCount, notifications, moduleSeenState, chatSeenCount } = useStudentDashboard();
+  const { unreadChatCount, notifications, moduleSeenState, chatSeenCount, profile } = useStudentDashboard();
+  const profilePhoto = String(profile?.profilePic || profile?.avatar || '').trim();
+  const [photoFailed, setPhotoFailed] = useState(false);
   const getModuleCount = (moduleId) => getStudentModuleNotificationCount(notifications, moduleId, unreadChatCount, moduleSeenState, chatSeenCount);
 
 
   const handleTabPress = (item) => {
+    if (item.action === 'profile-menu') {
+      setOpenMenu(null);
+      setShowProfileMenu((prev) => !prev);
+      return;
+    }
+    setShowProfileMenu(false);
     if (item.subMenu) {
       setOpenMenu((prev) => (prev === item.subMenu ? null : item.subMenu));
     } else {
@@ -122,75 +140,24 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
         confirmLabel="Logout"
       />
 
-      {/* ── Sub-menu overlay ─────────────────────────────────────────────── */}
-      {openMenu && currentMenu && (
+      {/* Tap-outside layer for the tab pop-up menus */}
+      {openMenu && currentMenu && activeView !== 'assignments-journal' && (
+        <div className="fixed inset-0 z-40 bg-black/10 lg:hidden" onClick={() => setOpenMenu(null)} />
+      )}
+
+      {/* ── Profile pop-up (Profile / Logout), like the teacher portal ── */}
+      {showProfileMenu && (
         <>
-          {/* Backdrop */}
-          <div
-            className="fixed inset-0 bg-black/40 z-40 lg:hidden"
-            onClick={() => setOpenMenu(null)}
-          />
-
-          {/* Slide-up panel */}
-          <div className="fixed bottom-16 left-2 right-2 sm:left-auto sm:right-4 sm:w-96 z-50 lg:hidden bg-white rounded-3xl shadow-2xl overflow-hidden animate-slide-up-panel">
-            {/* Coloured header */}
-            <div className={`bg-linear-to-r ${currentMenu.gradient} px-5 py-3.5 flex items-center justify-between`}>
-              <span className="text-white font-bold text-base tracking-wide">
-                {currentMenu.title}
-              </span>
-              <button
-                onClick={() => setOpenMenu(null)}
-                className="w-7 h-7 rounded-full bg-white/25 flex items-center justify-center active:scale-90 transition-transform"
-              >
-                <X size={15} className="text-white" />
-              </button>
-            </div>
-
-            {/* App-icon card grid */}
-            <div className="p-4 sm:p-5 grid grid-cols-3 gap-3 sm:gap-4 max-h-[70vh] overflow-y-auto">
-              {currentMenu.items.map((item) => {
-                const Icon = item.icon;
-                const isActive =
-                  activeView === item.id || activeView.startsWith(`${item.id}-`);
-                const notificationCount = item.action === 'logout' ? 0 : getModuleCount(item.id);
-
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => handleCardPress(item)}
-                    className={`flex flex-col items-center gap-2 p-3 rounded-2xl transition-all active:scale-90 ${
-                      isActive
-                        ? 'bg-amber-50 ring-2 ring-amber-400'
-                        : 'bg-gray-50 active:bg-gray-100'
-                    }`}
-                  >
-                    {/* iOS-style app icon */}
-                    <div
-                      className={`relative rounded-2xl ${item.color} flex items-center justify-center shadow-md w-13 h-13 sm:w-15 sm:h-15`}
-                    >
-                      <Icon size={24} className="text-white sm:w-7 sm:h-7" strokeWidth={1.8} />
-                      {notificationCount > 0 && (
-                        <span className="absolute -right-1.5 -top-1.5 flex min-h-5 min-w-5 items-center justify-center rounded-full border-2 border-white bg-red-500 px-1 text-[10px] font-bold leading-none text-white shadow" title={`${notificationCount} unread item${notificationCount === 1 ? '' : 's'}`}>
-                          {notificationCount > 99 ? '99+' : notificationCount}
-                        </span>
-                      )}
-                    </div>
-
-                    <span
-                      className={`text-[11px] sm:text-xs font-semibold text-center leading-tight ${
-                        isActive ? 'text-amber-600' : 'text-gray-700'
-                      }`}
-                    >
-                      {item.name}
-                    </span>
-
-                    <span className="text-[9px] sm:text-[10px] text-gray-400 leading-none">
-                      {item.desc}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+          <div className="fixed inset-0 z-40 lg:hidden" onClick={() => setShowProfileMenu(false)} />
+          <div role="menu" className="animate-slide-up-panel fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] right-2 z-50 w-52 overflow-hidden rounded-2xl border border-gray-100 bg-white p-1.5 shadow-2xl sm:right-4 lg:hidden">
+            <button type="button" role="menuitem" onClick={() => { setShowProfileMenu(false); navigate('/student/profile'); }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-gray-700 hover:bg-amber-50 active:scale-[.98]">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-amber-100 text-amber-600"><CircleUserRound size={17} /></span>
+              Profile
+            </button>
+            <button type="button" role="menuitem" onClick={() => { setShowProfileMenu(false); setShowLogoutConfirm(true); }} className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm font-semibold text-red-500 hover:bg-red-50 active:scale-[.98]">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-red-50 text-red-500"><LogOut size={16} /></span>
+              Logout
+            </button>
           </div>
         </>
       )}
@@ -230,8 +197,12 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
         ) : (
           /* Default Navigation */
           <div className="flex items-stretch h-16 sm:h-18 max-w-2xl mx-auto">
-            {navItems.map((item) => {
+            {navItems.map((item, tabIdx) => {
               const Icon = item.icon;
+              const menuOpen = Boolean(item.subMenu) && openMenu === item.subMenu;
+              const menu = item.subMenu ? subMenus[item.subMenu] : null;
+              // first tab opens to the right, last to the left, others centred over the tab
+              const align = tabIdx === 0 ? 'left-1 origin-bottom-left' : tabIdx === navItems.length - 1 ? 'right-1 origin-bottom-right' : 'left-1/2 -translate-x-1/2 origin-bottom';
               const notificationCount = item.subMenu
                 ? subMenus[item.subMenu].items.reduce((total, child) => total + getModuleCount(child.id), 0)
                 : getModuleCount(item.id);
@@ -240,26 +211,81 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
                 ? openMenu === item.subMenu || isViewInSubMenu(item.subMenu, activeView)
                 : item.id === 'dashboard'
                 ? activeView === 'dashboard' || activeView === 'home'
+                : item.action === 'profile-menu'
+                ? showProfileMenu || activeView === item.id
                 : activeView === item.id;
 
               return (
+                <div key={item.id} className="relative flex min-w-0 flex-1">
+                <AnimatePresence>
+                  {menuOpen && menu && (
+                    <div className={`absolute bottom-full z-50 mb-2 ${align}`}>
+                    <Motion.div
+                      initial={{ opacity: 0, y: 10, scale: 0.92 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 10, scale: 0.92 }}
+                      transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                      role="menu"
+                      aria-label={menu.title}
+                      className="w-60 max-w-[calc(100vw-1rem)] overflow-hidden rounded-2xl border border-slate-100 bg-white shadow-[0_16px_40px_-16px_rgba(15,23,42,0.3),0_4px_12px_rgba(15,23,42,0.08)]"
+                    >
+                      <p className="border-b border-slate-100 px-3.5 py-2 text-[11px] font-bold uppercase tracking-wide text-violet-700">{menu.title}</p>
+                      <div className="max-h-[60vh] overflow-y-auto p-1.5">
+                        {menu.items.map((child, idx) => {
+                          const ChildIcon = child.icon;
+                          const childActive = activeView === child.id || activeView.startsWith(`${child.id}-`);
+                          const count = child.action === 'logout' ? 0 : getModuleCount(child.id);
+                          return (
+                            <button
+                              key={child.id}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleCardPress(child)}
+                              className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm font-medium transition ${childActive ? 'bg-violet-50 text-violet-700' : 'text-slate-700 hover:bg-slate-50'}`}
+                            >
+                              <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white ${ICON_PALETTE[idx % ICON_PALETTE.length]}`}>
+                                <ChildIcon size={16} strokeWidth={2} />
+                              </span>
+                              <span className="min-w-0 flex-1 truncate">{child.name}</span>
+                              {count > 0 && (
+                                <span className="flex min-h-5 min-w-5 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">{count > 99 ? '99+' : count}</span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </Motion.div>
+                    </div>
+                  )}
+                </AnimatePresence>
                 <button
-                  key={item.id}
+                  type="button"
                   onClick={() => handleTabPress(item)}
-                  className="flex-1 flex flex-col items-center justify-center gap-1 active:scale-90 transition-transform min-w-0"
+                  aria-haspopup={item.subMenu ? 'menu' : undefined}
+                  aria-expanded={item.subMenu ? menuOpen : undefined}
+                  className="flex w-full min-w-0 flex-col items-center justify-center gap-1 active:scale-90 transition-transform"
                 >
                   <div
-                    className={`relative flex items-center justify-center p-1.5 sm:p-2 rounded-2xl transition-all duration-200 ${
-                      isActive
-                        ? '-translate-y-0.5 bg-linear-to-b from-amber-100 to-amber-50 shadow-sm shadow-amber-200/60'
-                        : 'translate-y-0'
+                    // Fixed-size slot so every tab's icon (and its label below)
+                    // sits on the same line whether active, an icon or a photo.
+                    className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors duration-200 sm:h-11 sm:w-11 ${
+                      isActive ? 'bg-amber-500 shadow-sm shadow-amber-200/60' : ''
                     }`}
                   >
-                    <Icon
-                      size={22}
-                      strokeWidth={isActive ? 2.3 : 1.75}
-                      className={`sm:w-6 sm:h-6 transition-colors ${isActive ? 'text-amber-600' : 'text-gray-400'}`}
-                    />
+                    {item.avatar && profilePhoto && !photoFailed ? (
+                      <img
+                        src={profilePhoto}
+                        alt=""
+                        onError={() => setPhotoFailed(true)}
+                        className={`h-8 w-8 rounded-full object-cover sm:h-9 sm:w-9 ${isActive ? 'ring-2 ring-white' : 'ring-1 ring-gray-200'}`}
+                      />
+                    ) : (
+                      <Icon
+                        size={22}
+                        strokeWidth={isActive ? 2.3 : 1.75}
+                        className={`sm:w-6 sm:h-6 transition-colors ${isActive ? 'text-white' : 'text-gray-400'}`}
+                      />
+                    )}
                     {notificationCount > 0 && (
                       <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-500 text-white text-[10px] font-bold leading-[18px] text-center shadow">
                         {notificationCount > 99 ? '99+' : notificationCount}
@@ -280,6 +306,7 @@ const MobileBottomNav = ({ activeView, onSaveJournal }) => {
                     aria-hidden="true"
                   /> */}
                 </button>
+                </div>
               );
             })}
           </div>

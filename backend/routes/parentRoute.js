@@ -1,9 +1,12 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const router = express.Router();
 const ParentUser = require('../models/ParentUser');
 const { isParentLoginBlocked, PARENT_BLOCKED_MESSAGE } = require('../utils/parentArchiveSync');
 const StudentUser = require('../models/StudentUser');
 const ClassModel = require('../models/Class');
+const buildAchievementAcademicContext = require('../utils/achievementAcademicContext');
+const PromotionHistory = require('../models/PromotionHistory');
 const AcademicYear = require('../models/AcademicYear');
 const Timetable = require('../models/Timetable');
 const Room = require('../models/Room');
@@ -19,6 +22,7 @@ const adminAuth = require('../middleware/adminAuth');
 const authParent = require('../middleware/authParent');
 const { generateUsername, generatePassword } = require('../utils/generator');
 const rateLimit = require('../middleware/rateLimit');
+const loginAttemptGuard = require('../middleware/loginAttemptGuard');
 const { isStrongPassword, passwordPolicyMessage } = require('../utils/passwordPolicy');
 const { logAuthEvent } = require('../utils/authEventLogger');
 const { resolveParentChildren } = require('../utils/parentChildren');
@@ -105,10 +109,11 @@ const fetchParentStudents = async ({ parent, schoolId }) => {
   return students;
 };
 
-const findClassTeacherForStudent = async ({ student, schoolId }) => {
-  if (!student || !student.grade) return null;
+const findClassTeacherForStudent = async ({ student, schoolId, requireAssignment = false }) => {
+  if (!student?.grade || !schoolId) return null;
 
-  const classDoc = await ClassModel.findOne({ schoolId, name: student.grade }).lean();
+  const campusFilter = requireAssignment && student.campusId ? { campusId: { $in: [student.campusId, null] } } : {};
+  const classDoc = await ClassModel.findOne({ schoolId, name: student.grade, ...campusFilter }).lean();
   if (!classDoc) return null;
 
   let sectionDoc = null;
@@ -117,12 +122,15 @@ const findClassTeacherForStudent = async ({ student, schoolId }) => {
       schoolId,
       classId: classDoc._id,
       name: student.section,
+      ...campusFilter,
     }).lean();
   }
+  if (requireAssignment && !sectionDoc) return null;
 
   const baseFilter = {
     schoolId,
     classId: classDoc._id,
+    ...campusFilter,
   };
   if (sectionDoc) {
     baseFilter.sectionId = sectionDoc._id;
@@ -135,7 +143,7 @@ const findClassTeacherForStudent = async ({ student, schoolId }) => {
     .populate('teacherId', 'name email phone')
     .lean();
 
-  if (!allocation) {
+  if (!allocation && !requireAssignment) {
     allocation = await TeacherAllocation.findOne(baseFilter)
       .populate('teacherId', 'name email phone')
       .lean();
@@ -440,7 +448,7 @@ router.post('/register', adminAuth, async (req, res) => {
 });
 
 // Parent Login
-router.post('/login', rateLimit({ windowMs: 60 * 1000, max: 20, keyGenerator: rateLimit.loginKeyGenerator, skipSuccessfulRequests: true }), async (req, res) => {
+router.post('/login', rateLimit({ windowMs: 60 * 1000, max: 20, keyGenerator: rateLimit.loginKeyGenerator, skipSuccessfulRequests: true }), loginAttemptGuard, async (req, res) => {
   // #swagger.tags = ['Parents']
   const rawUsername = req.body?.username;
   const rawPassword = req.body?.password;
@@ -566,7 +574,7 @@ router.get('/children-profile', authParent, childrenProfileCache.cache, async (r
     const ids = Array.isArray(parent.childrenIds) ? parent.childrenIds : [];
     const students = ids.length
       ? await StudentUser.find({ _id: { $in: ids } })
-        .select('schoolId name username profilePic studentCodeadmissionNumber admissionDate grade section roll dob gender bloodGroup academicYear campusName fatherName fatherPhone motherName motherPhone guardianName guardianPhone guardianRelation address status isArchived')
+        .select('schoolId campusId name username profilePic studentCode admissionNumber enrollmentNo admissionDate grade section roll dob gender bloodGroup academicYear campusName fatherName fatherPhone motherName motherPhone guardianName guardianPhone guardianRelation address status isArchived')
         .lean()
       : [];
     // School cover photo (set by the school admin in Settings) for the
@@ -579,6 +587,13 @@ router.get('/children-profile', authParent, childrenProfileCache.cache, async (r
         .select('coverImage').lean();
       coverImage = admin?.coverImage || '';
     }
+    const classTeachers = await Promise.all(students.map((student) =>
+      findClassTeacherForStudent({ student, schoolId: student.schoolId || schoolId, requireAssignment: true })
+        .catch((err) => {
+          req.log?.warn?.({ err }, 'Unable to load class teacher for child profile');
+          return null;
+        })
+    ));
 
     res.json({
       school: { coverImage },
@@ -588,16 +603,20 @@ router.get('/children-profile', authParent, childrenProfileCache.cache, async (r
         phone: parent.mobile || parent.phone || '',
         username: parent.username || '',
       },
-      children: students.map((s) => ({
+      children: students.map((s, index) => ({
         id: String(s._id),
         name: s.name || '',
         photo: s.profilePic || '',
         studentCode: s.studentCode || s.username || '',
-        admissionNumber: s.admissionNumber || '',
+        loginId: s.username || s.studentCode || '',
+        admissionNumber: [s.admissionNumber, s.enrollmentNo, s.studentCode]
+          .map((value) => String(value ?? '').trim())
+          .find(Boolean) || '',
         admissionDate: s.admissionDate || null,
         grade: s.grade || '',
         section: s.section || '',
         roll: s.roll ?? '',
+        classTeacherName: classTeachers[index]?.name || '',
         dob: s.dob || null,
         gender: s.gender || '',
         bloodGroup: s.bloodGroup || '',
@@ -1033,6 +1052,44 @@ router.post('/reset-first-password', rateLimit({ windowMs: 60 * 1000, max: 20, k
   }
 });
 
+router.get('/achievements/:studentId/:achievementId/certificate', authParent, async (req, res) => {
+  try {
+    const { studentId, achievementId } = req.params;
+    if (!mongoose.isValidObjectId(studentId) || !mongoose.isValidObjectId(achievementId)) {
+      return res.status(400).json({ error: 'Invalid certificate ID' });
+    }
+    const parent = await ParentUser.findById(req.user.id).select('schoolId campusId childrenIds').lean();
+    if (!parent?.schoolId || !parent.childrenIds?.some((id) => String(id) === studentId)) {
+      return res.status(404).json({ error: 'Certificate not found' });
+    }
+    const student = await StudentUser.findOne({
+      _id: studentId,
+      schoolId: parent.schoolId,
+      ...(parent.campusId ? { campusId: parent.campusId } : {}),
+    }).select('achievements').lean();
+    const storedUrl = student?.achievements?.find((item) => String(item._id) === achievementId)?.certificateUrl;
+    if (!storedUrl) return res.status(404).json({ error: 'Certificate not found' });
+
+    const url = new URL(storedUrl);
+    if (url.protocol !== 'https:' || !/(^|\.)cloudinary\.com$/i.test(url.hostname)) {
+      return res.status(502).json({ error: 'Certificate source unavailable' });
+    }
+    const file = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) });
+    if (!file.ok) return res.status(502).json({ error: 'Certificate source unavailable' });
+    const buffer = Buffer.from(await file.arrayBuffer());
+    res.set({
+      'Content-Type': file.headers.get('content-type') || 'application/octet-stream',
+      'Content-Disposition': 'attachment',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    return res.send(buffer);
+  } catch (err) {
+    req.log?.warn?.({ err }, 'Unable to download parent achievement certificate');
+    return res.status(502).json({ error: 'Unable to retrieve the uploaded certificate' });
+  }
+});
+
 router.get('/achievements', authParent, childrenProfileCache.cache, async (req, res) => {
   try {
     const parent = await ParentUser.findById(req.user.id)
@@ -1060,7 +1117,7 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
         ...studentFilter,
         _id: { $in: parent.childrenIds },
       })
-        .select('name grade section studentCode roll admissionNumber username profilePic achievements')
+        .select('name grade section studentCode roll admissionNumber username profilePic academicYear achievements')
         .lean();
     }
 
@@ -1072,7 +1129,7 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
           ...studentFilter,
           name: { $in: validNames },
         })
-          .select('name grade section studentCode roll admissionNumber username profilePic achievements')
+          .select('name grade section studentCode roll admissionNumber username profilePic academicYear achievements')
           .lean();
       }
     }
@@ -1087,7 +1144,7 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
           { guardianName: parent.name }
         ]
       })
-        .select('name grade section studentCode roll admissionNumber username profilePic achievements')
+        .select('name grade section studentCode roll admissionNumber username profilePic academicYear achievements')
         .lean();
     }
 
@@ -1095,11 +1152,27 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
       console.log(`[parent-achievements] No children found for parent ${parent._id} (${parent.name})`);
     }
 
+    const [years, promotions] = students.length ? await Promise.all([
+      AcademicYear.find({ schoolId }).select('name startDate endDate isActive').lean(),
+      PromotionHistory.find({ schoolId, studentIds: { $in: students.map((student) => student._id) } })
+        .select('studentIds fromClass fromAcademicYear toClass toAcademicYear').lean(),
+    ]) : [[], []];
+    const promotionsByStudent = new Map();
+    for (const promotion of promotions) {
+      for (const studentId of promotion.studentIds) {
+        const key = String(studentId);
+        const history = promotionsByStudent.get(key) || [];
+        history.push(promotion);
+        promotionsByStudent.set(key, history);
+      }
+    }
+
     const childrenAchievements = await Promise.all(students.map(async (student) => {
       const teacher = await findClassTeacherForStudent({ student, schoolId });
       const teacherName = String(teacher?.name || '').trim();
-      const achievements = (Array.isArray(student.achievements) ? student.achievements : [])
-        .map((achievement) => withTeacherIssuer({ achievement, teacherName }));
+      const { achievements, academicContext } = buildAchievementAcademicContext(
+        student, years, promotionsByStudent.get(String(student._id)) || []
+      );
 
       return {
         studentId: student._id,
@@ -1111,18 +1184,25 @@ router.get('/achievements', authParent, childrenProfileCache.cache, async (req, 
         grade: student.grade || '',
         section: student.section || '',
         classTeacher: teacherName,
-        achievements,
+        academicContext,
+        achievements: achievements.map((achievement) => withTeacherIssuer({ achievement, teacherName })),
       };
     }));
 
-    // School name/logo for the auto-generated certificate (when no file was uploaded).
+    // Letterhead and principal for generated certificates.
     const School = require('../models/School');
-    const schoolDoc = await School.findById(schoolId).select('name logo').lean();
+    const Principal = require('../models/Principal');
+    const principalFilter = campusId ? { schoolId, campusId: { $in: [campusId, null] } } : { schoolId };
+    const [schoolDoc, principal] = await Promise.all([
+      School.findById(schoolId).select('name logo').lean(),
+      Principal.findOne(principalFilter).sort({ updatedAt: -1, createdAt: -1 }).select('name').lean(),
+    ]);
     const logo = schoolDoc?.logo;
     res.json({
       school: {
         name: schoolDoc?.name || '',
         logo: logo?.secure_url || logo?.url || (typeof logo === 'string' ? logo : ''),
+        principalName: String(principal?.name || '').trim(),
       },
       children: childrenAchievements,
       meta: { childCount: childrenAchievements.length }

@@ -45,7 +45,7 @@ describe('AILearningCoursesReference loading', () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText('Back to Chapters')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Back to Chapters' })).toBeInTheDocument();
     expect(screen.queryByText('Loading published learning data…')).not.toBeInTheDocument();
     expect(fetchCachedJson).toHaveBeenCalledWith(
       expect.stringContaining('subject=english+%28second+language%29'),
@@ -83,7 +83,7 @@ describe('AILearningCoursesReference loading', () => {
       </MemoryRouter>
     );
 
-    expect(screen.getByText('✦ Topic Reader')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Engish Chapter 007' })).toBeInTheDocument();
     expect(screen.queryByText('Loading published learning data…')).not.toBeInTheDocument();
   });
 });

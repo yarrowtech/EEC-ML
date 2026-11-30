@@ -122,6 +122,19 @@ body {
   animation: slideUpPanel 0.28s cubic-bezier(0.34, 1.1, 0.64, 1) both;
 }
 
+/* Header search: grows out from the search icon on the right. */
+@keyframes headerSearchExpand {
+  from { clip-path: inset(0 0 0 100%); opacity: 0; }
+  to   { clip-path: inset(0 0 0 0);    opacity: 1; }
+}
+.animate-header-search {
+  /* "backwards", not "both": a clip-path kept after the animation would clip the suggestions dropdown. */
+  animation: headerSearchExpand 0.28s cubic-bezier(0.4, 0, 0.2, 1) backwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-header-search { animation: none; }
+}
+
 /* Modern white scrollbar for scrollable areas like sidebar */
 .custom-scrollbar {
   scrollbar-width: thin;               /* Firefox */
@@ -565,3 +578,59 @@ textarea:-webkit-autofill {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(300%); }
 }
+
+/* Chat: a newly sent/received bubble slides up and fades in. */
+@keyframes chat-bubble-in-mine { from { opacity: 0; transform: translate(12px, 10px) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes chat-bubble-in-theirs { from { opacity: 0; transform: translate(-12px, 10px) scale(0.96); } to { opacity: 1; transform: none; } }
+.chat-bubble-in-mine { animation: chat-bubble-in-mine 260ms cubic-bezier(0.22, 1, 0.36, 1) both; transform-origin: bottom right; }
+.chat-bubble-in-theirs { animation: chat-bubble-in-theirs 260ms cubic-bezier(0.22, 1, 0.36, 1) both; transform-origin: bottom left; }
+@media (prefers-reduced-motion: reduce) { .chat-bubble-in-mine, .chat-bubble-in-theirs { animation: none; } }
+
+/* Student excuse letter: form drawer slides in from the right. */
+@keyframes excuse-drawer-in { from { transform: translateX(100%); } to { transform: none; } }
+.excuse-drawer-in { animation: excuse-drawer-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* Student excuse letter: delete confirmation fades in and pops up. */
+@keyframes excuse-fade-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes excuse-pop-in { from { opacity: 0; transform: translateY(12px) scale(0.94); } to { opacity: 1; transform: none; } }
+.excuse-fade-in { animation: excuse-fade-in 200ms ease-out both; }
+.excuse-pop-in { animation: excuse-pop-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+@media (prefers-reduced-motion: reduce) { .excuse-fade-in, .excuse-pop-in, .excuse-drawer-in { animation: none; } }
+
+/* Admission application: printing shows only the application sheet. */
+.admission-print-root { display: none; }
+@media print {
+  /* Full application form: print only the copy portalled into <body>. */
+  body:has(.admission-print-root) > *:not(.admission-print-root) { display: none !important; }
+  body:has(.admission-print-root) .admission-print-root { display: block; }
+  .admission-print-root .application-sheet { max-width: none; border: 0; border-radius: 0; padding: 0; }
+  .admission-print-root .application-sheet > div, .admission-print-root .application-sheet p { break-inside: avoid; }
+  /* Other printable cards (e.g. admission credentials). */
+  body:not(:has(.admission-print-root)):has(.admission-print-sheet) * { visibility: hidden; }
+  body:not(:has(.admission-print-root)):has(.admission-print-sheet) .admission-print-sheet,
+  body:not(:has(.admission-print-root)):has(.admission-print-sheet) .admission-print-sheet * { visibility: visible; }
+  body:not(:has(.admission-print-root)):has(.admission-print-sheet) .admission-print-sheet { position: absolute; left: 0; top: 0; width: 100%; }
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  @page { size: A4; margin: 12mm; }
+  .no-print { display: none !important; }
+}
+
+/* Teacher-formatted lesson content in the student A4 reader */
+.rich-reader p { margin: 0 0 0.6em; }
+.rich-reader p:last-child { margin-bottom: 0; }
+.rich-reader strong, .rich-reader b { font-weight: 700; color: #0d1c2e; }
+.rich-reader em, .rich-reader i { font-style: italic; }
+.rich-reader u { text-decoration: underline; }
+.rich-reader s, .rich-reader strike { text-decoration: line-through; }
+.rich-reader h1, .rich-reader h2, .rich-reader h3, .rich-reader h4 { font-weight: 700; color: #0d1c2e; margin: 0.4em 0 0.4em; line-height: 1.3; }
+.rich-reader h1 { font-size: 1.45em; } .rich-reader h2 { font-size: 1.3em; } .rich-reader h3 { font-size: 1.15em; } .rich-reader h4 { font-size: 1.05em; }
+.rich-reader ul { list-style: disc; padding-left: 1.5em; margin: 0 0 0.6em; }
+.rich-reader ol { list-style: decimal; padding-left: 1.5em; margin: 0 0 0.6em; }
+.rich-reader li { margin: 0.2em 0; }
+.rich-reader a { color: #493ee5; text-decoration: underline; }
+.rich-reader blockquote { border-left: 4px solid #c7c4ff; padding-left: 0.9em; color: #475569; font-style: italic; }
+.rich-reader img { max-width: 100%; height: auto; border-radius: 0.6rem; margin: 0.4em auto; display: block; }
+.rich-reader table { width: 100%; border-collapse: collapse; margin: 0.4em 0; font-size: 0.92em; }
+.rich-reader th, .rich-reader td { border: 1px solid #e2e8f0; padding: 0.35em 0.55em; text-align: left; }
+.rich-reader th { background: #f1f5ff; font-weight: 700; }
+.rich-reader mark { background: #fef08a; padding: 0 0.15em; }

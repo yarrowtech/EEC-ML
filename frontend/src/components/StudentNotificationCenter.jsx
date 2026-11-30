@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, CheckCheck, Loader2, Clock, ArrowRight, Filter } from 'lucide-react';
+import { Bell, CheckCheck, Loader2, Clock, ArrowRight, Filter, ClipboardList, FileText, BarChart3, CreditCard, CalendarCheck, Megaphone, Trophy } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useStudentDashboard } from './StudentDashboardContext';
 
@@ -9,15 +9,17 @@ const FILTER_TABS = [
   { key: 'read', label: 'Read' },
 ];
 
+// Real (line) icons with a solid colour per notification type
 const TYPE_ICONS = {
-  assignment: '📋',
-  exam: '📝',
-  result: '🏆',
-  fee: '💳',
-  attendance: '📅',
-  notice: '📣',
-  announcement: '📣',
-  achievement: '⭐',
+  assignment: { Icon: ClipboardList, cls: 'bg-orange-500' },
+  exam: { Icon: FileText, cls: 'bg-blue-600' },
+  result: { Icon: BarChart3, cls: 'bg-cyan-600' },
+  fee: { Icon: CreditCard, cls: 'bg-emerald-600' },
+  attendance: { Icon: CalendarCheck, cls: 'bg-teal-600' },
+  notice: { Icon: Megaphone, cls: 'bg-rose-500' },
+  announcement: { Icon: Megaphone, cls: 'bg-rose-500' },
+  achievement: { Icon: Trophy, cls: 'bg-amber-500' },
+  default: { Icon: Bell, cls: 'bg-indigo-600' },
 };
 
 const resolveNotifPath = (notification) => {
@@ -51,21 +53,25 @@ const getTypeIcon = (notification) => {
   if (type && TYPE_ICONS[type]) return TYPE_ICONS[type];
   const typeLabel = String(notification?.typeLabel || '').toLowerCase();
   if (typeLabel.includes('attendance')) return TYPE_ICONS.attendance;
-  return '🔔';
+  return TYPE_ICONS.default;
 };
 
-const formatTimeAgo = (dateString) => {
-  const diff = Date.now() - new Date(dateString).getTime();
-  if (diff < 0) return 'Just now';
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return 'Just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
-  const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
-  return new Date(dateString).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+// e.g. "27 Nov 2026, 10:45 AM"
+const formatExactTime = (dateString) => {
+  const d = new Date(dateString);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true });
 };
+
+// Who posted it: teacher → their photo; school admin / system → the school logo
+const senderOf = (notification, school) => {
+  const isTeacher = notification?.senderKind === 'teacher' || notification?.createdByType === 'teacher' || Boolean(notification?.createdByTeacherId);
+  if (isTeacher) {
+    return { name: notification?.senderName || notification?.createdByName || 'Teacher', photo: notification?.senderAvatar || '', kind: 'teacher' };
+  }
+  return { name: notification?.senderName || school?.name || 'School', photo: school?.logo || notification?.senderAvatar || '', kind: 'school' };
+};
+const initialsOf = (name) => String(name || '?').trim().split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
 
 const formatDateGroup = (dateString) => {
   const d = new Date(dateString);
@@ -79,9 +85,11 @@ const formatDateGroup = (dateString) => {
   return d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
 };
 
-const NotificationRow = ({ notification, onRead, onNavigate }) => {
+const NotificationRow = ({ notification, onRead, onNavigate, school }) => {
   const isRead = Boolean(notification?.isRead);
   const icon = getTypeIcon(notification);
+  const sender = senderOf(notification, school);
+  const [photoFailed, setPhotoFailed] = useState(false);
 
   const handleClick = () => {
     if (!isRead) onRead(notification._id);
@@ -94,10 +102,14 @@ const NotificationRow = ({ notification, onRead, onNavigate }) => {
       onClick={handleClick}
       className={`w-full text-left flex items-start gap-3 px-4 py-4 hover:bg-slate-50 transition-colors ${isRead ? '' : 'bg-indigo-50/30'}`}
     >
-      <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-base border ${
-        isRead ? 'bg-slate-50 border-slate-100' : 'bg-indigo-50 border-indigo-100'
-      }`}>
-        {icon}
+      {/* Poster: teacher photo / school logo, with the notification type as a small badge */}
+      <div className="relative shrink-0">
+        {sender.photo && !photoFailed ? (
+          <img src={sender.photo} alt="" onError={() => setPhotoFailed(true)} className={`h-10 w-10 rounded-full border border-slate-200 bg-white ${sender.kind === 'school' ? 'object-contain p-0.5' : 'object-cover'}`} />
+        ) : (
+          <span className={`flex h-10 w-10 items-center justify-center rounded-full text-xs font-bold text-white ${sender.kind === 'teacher' ? 'bg-violet-600' : 'bg-indigo-600'}`}>{initialsOf(sender.name)}</span>
+        )}
+        <span className={`absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full border-2 border-white text-white shadow-sm ${icon.cls}`} aria-hidden="true"><icon.Icon className="h-2.5 w-2.5" strokeWidth={2.5} /></span>
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex items-start justify-between gap-2">
@@ -111,9 +123,13 @@ const NotificationRow = ({ notification, onRead, onNavigate }) => {
         {notification?.message && (
           <p className="text-xs text-slate-500 mt-0.5 line-clamp-2">{notification.message}</p>
         )}
-        <div className="flex items-center gap-1 mt-1.5">
-          <Clock size={11} className="text-slate-400" />
-          <span className="text-[11px] text-slate-400">{formatTimeAgo(notification?.createdAt)}</span>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500">
+          <span className="font-semibold text-slate-600">{sender.kind === 'teacher' ? sender.name : `${sender.name}`}</span>
+          <span className="text-slate-300">·</span>
+          <span className="inline-flex items-center gap-1" title={formatExactTime(notification?.createdAt)}>
+            <Clock size={11} className="text-slate-400" />
+            {formatExactTime(notification?.createdAt)}
+          </span>
         </div>
       </div>
       <ArrowRight size={14} className="text-slate-300 mt-1 shrink-0" />
@@ -131,8 +147,9 @@ const StudentNotificationCenter = () => {
     markNotificationAsRead: markAsRead,
     markAllNotificationsAsRead: markAllAsRead,
     markModuleVisited,
-    smartLearningReminders,
+    profile,
   } = useStudentDashboard();
+  const school = { name: String(profile?.schoolName || '').trim(), logo: String(profile?.schoolLogo || '').trim() };
 
   useEffect(() => {
     markModuleVisited('notifications');
@@ -157,7 +174,7 @@ const StudentNotificationCenter = () => {
   }, [filtered]);
 
   return (
-    <div className="min-h-screen bg-slate-50 p-4 pb-10 sm:p-6 space-y-5">
+    <div className="min-h-screen p-4 pb-10 sm:p-6 space-y-5">
       {/* Banner */}
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-purple-600 p-5 shadow-lg shadow-indigo-200/60 sm:p-6">
         <div className="pointer-events-none absolute -right-8 -top-8 h-36 w-36 rounded-full bg-white/10" />
@@ -186,23 +203,6 @@ const StudentNotificationCenter = () => {
           )}
         </div>
       </div>
-
-      {smartLearningReminders.length > 0 && (
-        <section className="rounded-2xl border border-indigo-100 bg-indigo-50/70 p-4" aria-label="Smart Learning reminders">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-sm font-bold text-indigo-950">Smart Learning reminders</p>
-              <p className="mt-1 text-xs text-indigo-700">These stay visible until you finish the task.</p>
-            </div>
-            <button type="button" onClick={() => navigate('/student/smart-learning-courses')} className="rounded-lg bg-indigo-600 px-3 py-2 text-xs font-bold text-white hover:bg-indigo-700">Open</button>
-          </div>
-          <div className="mt-3 space-y-2">
-            {smartLearningReminders.slice(0, 4).map((reminder) => (
-              <div key={reminder.id} className="rounded-xl bg-white px-3 py-2 text-xs font-semibold text-indigo-900">{reminder.kind}: {reminder.title}</div>
-            ))}
-          </div>
-        </section>
-      )}
 
       {/* Stats row */}
       {!loading && notifications.length > 0 && (
@@ -284,6 +284,7 @@ const StudentNotificationCenter = () => {
                         notification={n}
                         onRead={markAsRead}
                         onNavigate={navigate}
+                        school={school}
                       />
                     );
                   })}

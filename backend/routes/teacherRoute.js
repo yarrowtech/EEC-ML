@@ -9,6 +9,7 @@ const { generatePassword } = require('../utils/generator');
 const { generateTeacherCode, generateTeacherCodeForAdmin } = require('../utils/codeGenerator');
 const adminAuth = require('../middleware/adminAuth');
 const rateLimit = require('../middleware/rateLimit');
+const loginAttemptGuard = require('../middleware/loginAttemptGuard');
 const { isStrongPassword, passwordPolicyMessage } = require('../utils/passwordPolicy');
 const School = require('../models/School');
 const Admin = require('../models/Admin');
@@ -202,7 +203,7 @@ router.post('/register', adminAuth, async (req, res) => {
 });
 
 // Login Teacher
-router.post('/login', rateLimit({ windowMs: 60 * 1000, max: 20, keyGenerator: rateLimit.loginKeyGenerator, skipSuccessfulRequests: true }), async (req, res) => {
+router.post('/login', rateLimit({ windowMs: 60 * 1000, max: 20, keyGenerator: rateLimit.loginKeyGenerator, skipSuccessfulRequests: true }), loginAttemptGuard, async (req, res) => {
   // #swagger.tags = ['Teachers']
   const rawUsername = req.body?.username;
   const rawPassword = req.body?.password;
@@ -218,7 +219,7 @@ router.post('/login', rateLimit({ windowMs: 60 * 1000, max: 20, keyGenerator: ra
     }
     const user = await TeacherUser.findOne({
       $or: [{ username }, { employeeCode: username }],
-    });
+    }).select('_id username employeeCode password schoolId campusId campusName campusType organizationId lastLoginAt');
     if (!user || !(await bcrypt.compare(password, user.password))) {
       logAuthEvent(req, {
         action: 'login',
@@ -261,8 +262,11 @@ router.post('/login', rateLimit({ windowMs: 60 * 1000, max: 20, keyGenerator: ra
       return res.json({ requiresPasswordReset: true, username: user.username });
     }
 
+    // Targeted update instead of a full-document save (no re-validation of the
+    // whole teacher profile on every login); not awaited before responding.
     user.lastLoginAt = new Date();
-    await user.save();
+    TeacherUser.updateOne({ _id: user._id }, { $set: { lastLoginAt: user.lastLoginAt } })
+      .catch((e) => console.error('teacher lastLoginAt update failed:', e?.message));
     const token = jwt.sign(
       {
         id: user._id,
@@ -574,6 +578,45 @@ router.post('/switch-to-principal', authTeacher, async (req, res) => {
       campusId: principal.campusId,
     });
     res.json({ token: signPrincipalToken(principal), userType: 'Principal' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.get('/admin-access', authTeacher, async (req, res) => {
+  // #swagger.tags = ['Teachers']
+  try {
+    if (req.user?.userType !== 'teacher') return res.json({ hasAdminAccess: false });
+    const { findLinkedAdmin } = require('../utils/roleSwitch');
+    const admin = await findLinkedAdmin(req.user.id);
+    if (!admin) return res.json({ hasAdminAccess: false });
+    const AdminRole = require('../models/AdminRole');
+    const role = admin.accessRoleId ? await AdminRole.findById(admin.accessRoleId).select('name').lean() : null;
+    res.json({ hasAdminAccess: true, roleName: role?.name || '' });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/switch-to-admin', authTeacher, async (req, res) => {
+  // #swagger.tags = ['Teachers']
+  try {
+    if (req.user?.userType !== 'teacher') {
+      return res.status(403).json({ error: 'Forbidden - not a teacher' });
+    }
+    const { findLinkedAdmin, signAdminToken } = require('../utils/roleSwitch');
+    const admin = await findLinkedAdmin(req.user.id);
+    if (!admin) return res.status(403).json({ error: 'This account does not have admin panel access' });
+    logAuthEvent(req, {
+      action: 'switch_account',
+      outcome: 'success',
+      userType: 'admin',
+      identifier: admin.username,
+      userId: admin._id,
+      schoolId: admin.schoolId,
+      campusId: admin.campusId,
+    });
+    res.json({ token: signAdminToken(admin), userType: 'Admin' });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

@@ -1,44 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Award,
-  Calendar,
-  ChevronLeft,
-  ChevronRight,
-  CircleSlash,
-  ExternalLink,
-  FileText,
-  GraduationCap,
-  Loader2,
-  Medal,
-  Sparkles,
-  Trophy,
-  Zap,
+  Award, Calendar, ChevronRight, CircleSlash, Download, GraduationCap, LayoutGrid, Loader2, Maximize2, Medal,
+  Search, Sparkles, Trophy, X, Zap, Filter, ChevronDown,
 } from 'lucide-react';
-import { motion as Motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'react-router-dom';
-import { fetchCachedJson } from '../utils/studentApiCache';
-
-const PAGE_SIZE = 5;
+import { createPortal } from 'react-dom';
+import toast from 'react-hot-toast';
+import { fetchCachedJson, peekCachedJson } from '../utils/studentApiCache';
+import { useStudentDashboard } from './StudentDashboardContext';
 
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/$/, '');
 const STUDENT_ACHIEVEMENTS_ENDPOINT = `${API_BASE}/api/student/auth/achievements`;
 const STUDENT_ACHIEVEMENTS_CACHE_TTL_MS = 2 * 60 * 1000;
-
-/* ── Frosted-glass tokens (exact rgba values from the design brief) ── */
-const glass = {
-  background: 'rgba(255, 255, 255, 0.6)',
-  backdropFilter: 'blur(20px) saturate(1.8)',
-  WebkitBackdropFilter: 'blur(20px) saturate(1.8)',
-  border: '1px solid rgba(255, 255, 255, 0.7)',
-  boxShadow: '0 8px 30px rgba(15, 23, 42, 0.06)',
-};
-
-/* ── Entrance animation — fade + slide up, staggered ── */
-const listV = { hidden: {}, show: { transition: { staggerChildren: 0.05, delayChildren: 0.04 } } };
-const itemV = {
-  hidden: { opacity: 0, y: 12 },
-  show: { opacity: 1, y: 0, transition: { duration: 0.35, ease: [0.22, 1, 0.36, 1] } },
-};
 
 const isImageUrl = (url = '') => /\.(jpe?g|png|webp|gif|heic|heif)(\?|$)/i.test(String(url));
 
@@ -59,15 +32,10 @@ const getCategoryMeta = (category) => CATEGORY_META[category] || CATEGORY_META.O
 
 const CATEGORY_FILTERS = ['all', 'Academic', 'Sports', 'Extra-Curricular', 'Other'];
 
-// Achievements have no explicit session/academic-year field, so the session label is
-// derived from the achievement date assuming an Apr–Mar academic year (e.g. "2024-2025").
-const deriveSessionLabel = (value) => {
-  if (!value) return 'Other';
-  const dt = new Date(value);
-  if (Number.isNaN(dt.getTime())) return 'Other';
-  const year = dt.getFullYear();
-  const startYear = dt.getMonth() < 3 ? year - 1 : year;
-  return `${startYear}-${startYear + 1}`;
+const sessionKey = (session) => String(session || '').trim().toLowerCase().replace(/\s*[-–—]\s*/g, '-');
+const displayClassName = (value) => {
+  const name = String(value || '').trim();
+  return name && !/^class\b/i.test(name) ? `Class ${name}` : name;
 };
 
 const resolveAchievementId = (item, idx) => String(item?._id || item?.id || idx);
@@ -75,33 +43,6 @@ const resolveAchievementId = (item, idx) => String(item?._id || item?.id || idx)
 /* ------------------------------------------------------------------ */
 /*  Primitives                                                         */
 /* ------------------------------------------------------------------ */
-
-const SoftIcon = ({ Icon, tint, size = 'md' }) => {
-  const dim = size === 'lg' ? 'h-11 w-11' : 'h-9 w-9';
-  const ic = size === 'lg' ? 20 : 18;
-  return (
-    <span
-      className={`flex ${dim} shrink-0 items-center justify-center rounded-xl`}
-      style={{ background: `${tint}1f`, color: tint }}
-    >
-      <Icon width={ic} height={ic} strokeWidth={2} />
-    </span>
-  );
-};
-
-const StatTile = ({ Icon, label, value, tint }) => (
-  <Motion.div
-    variants={itemV}
-    whileHover={{ y: -2 }}
-    transition={{ duration: 0.15, ease: 'easeOut' }}
-    className="rounded-[24px] p-4"
-    style={glass}
-  >
-    <SoftIcon Icon={Icon} tint={tint} />
-    <p className="mt-3 truncate text-xl font-bold tracking-tight text-slate-900">{value}</p>
-    <p className="text-[12px] font-medium text-slate-500">{label}</p>
-  </Motion.div>
-);
 
 const EmptyState = ({ Icon = CircleSlash, title, hint }) => (
   <div className="flex flex-col items-center justify-center gap-2 rounded-[24px] border border-dashed border-slate-300/80 bg-white/40 px-6 py-14 text-center">
@@ -112,95 +53,156 @@ const EmptyState = ({ Icon = CircleSlash, title, hint }) => (
 );
 
 /* ------------------------------------------------------------------ */
-/*  Achievement card                                                   */
+/*  Certificate (uploaded image/PDF, or a generated one)               */
 /* ------------------------------------------------------------------ */
 
-const AchievementRow = ({ item, achievementId, highlighted }) => {
-  const meta = getCategoryMeta(item?.category);
-  const hasImage = item?.certificateUrl && isImageUrl(item.certificateUrl);
-  return (
-    <Motion.div
-      id={`achievement-card-${achievementId}`}
-      variants={itemV}
-      whileHover={{ y: -2 }}
-      transition={{ duration: 0.15, ease: 'easeOut' }}
-      className="rounded-[24px] p-4 sm:p-5"
-      style={{
-        ...glass,
-        ...(highlighted ? { border: '1px solid rgba(139,92,246,0.5)', boxShadow: '0 0 0 3px rgba(139,92,246,0.18)' } : {}),
-      }}
-    >
-      <div className="flex items-start gap-3.5">
-        <SoftIcon Icon={meta.Icon} tint={meta.tint} size="lg" />
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <p className="text-sm font-semibold text-slate-900 sm:text-[15px]" style={{ overflowWrap: 'anywhere' }}>
-              {item?.title || 'Achievement'}
-            </p>
-            <span
-              className="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold"
-              style={{ background: `${meta.tint}1f`, color: meta.tint }}
-            >
-              {meta.label}
-            </span>
-          </div>
-
-          {item?.description && (
-            <p className="mt-1.5 text-[13px] leading-relaxed text-slate-500" style={{ overflowWrap: 'anywhere' }}>
-              {item.description}
-            </p>
-          )}
-
-          <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-400">
-            <span className="inline-flex items-center gap-1.5">
-              <Calendar size={12} strokeWidth={2} />
-              {formatDate(item?.date)}
-            </span>
-            {item?.certificateUrl && (
-              <a
-                href={item.certificateUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-200/70 bg-violet-50/80 px-2.5 py-1 text-[11px] font-semibold text-violet-700 transition hover:-translate-y-px hover:bg-violet-100"
-              >
-                {hasImage ? <ExternalLink size={11} /> : <FileText size={11} />}
-                View certificate
-              </a>
-            )}
-          </div>
-
-          {hasImage && (
-            <a href={item.certificateUrl} target="_blank" rel="noopener noreferrer" className="mt-3 block w-fit">
-              <img
-                src={item.certificateUrl}
-                alt={`${item?.title || 'Achievement'} certificate`}
-                loading="lazy"
-                className="max-h-44 w-auto rounded-xl border border-white/70 object-contain shadow-sm transition hover:-translate-y-0.5"
-              />
-            </a>
-          )}
-        </div>
-      </div>
-    </Motion.div>
-  );
+const isPdfUrl = (url = '') => /\.pdf(\?|$)/i.test(String(url));
+const CERTIFICATE_EXTENSIONS = {
+  'application/pdf': 'pdf',
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/heic': 'heic',
+  'image/heif': 'heif',
 };
+
+const saveCertificate = (url, filename) => {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+};
+
+const renderCertificateImage = ({ item, studentName, schoolName, classTeacherName, principalName, logo }) => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1200;
+  canvas.height = 848;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Certificate canvas is unavailable');
+
+  const width = canvas.width;
+  const height = canvas.height;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.fillStyle = '#5b21b6';
+  for (const x of [0, width]) {
+    for (const y of [0, height]) {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + (x === 0 ? 145 : -145), y);
+      ctx.lineTo(x, y + (y === 0 ? 145 : -145));
+      ctx.fill();
+    }
+  }
+  ctx.strokeStyle = '#fbbf24';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(24, 24, width - 48, height - 48);
+
+  ctx.textAlign = 'center';
+  const text = (value, x, y, font, color = '#4c1d95', maxWidth = 980) => {
+    ctx.font = font;
+    ctx.fillStyle = color;
+    ctx.fillText(value, x, y, maxWidth);
+  };
+  const center = width / 2;
+  text(schoolName || '', center, 120, 'bold 38px Georgia');
+  if (logo?.complete && logo.naturalWidth && logo.naturalHeight) {
+    const scale = Math.min(106 / logo.naturalWidth, 86 / logo.naturalHeight);
+    const logoWidth = logo.naturalWidth * scale;
+    ctx.drawImage(logo, center - logoWidth / 2, 145, logoWidth, logo.naturalHeight * scale);
+  }
+  text('Certificate', center, 302, 'bold 66px Georgia');
+  text('of Achievement', center, 347, 'bold 32px Georgia');
+  text('This is to certify that', center, 417, '24px sans-serif', '#475569');
+  text(studentName || 'Student', center, 481, 'italic bold 48px Georgia', '#6d28d9');
+  text('has been awarded', center, 534, '24px sans-serif', '#475569');
+  text(item?.title || 'Achievement', center, 586, 'bold 36px sans-serif', '#0f172a');
+  text(`on ${formatDate(item?.date)}.`, center, 629, '24px sans-serif', '#475569');
+
+  const signature = (name, role, x) => {
+    text(name || '', x, 723, 'italic bold 28px Georgia', '#5b21b6', 310);
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x - 155, 738);
+    ctx.lineTo(x + 155, 738);
+    ctx.stroke();
+    text(role, x, 768, '22px sans-serif', '#475569');
+  };
+  signature(classTeacherName, 'Class Teacher', 315);
+  signature(principalName, 'Principal', 885);
+  return canvas.toDataURL('image/png');
+};
+
+const GeneratedCertificate = React.forwardRef(({ item, studentName, schoolName, schoolLogo, classTeacherName, principalName }, ref) => (
+  <div ref={ref} className="relative aspect-[1.414/1] w-full overflow-hidden rounded-lg bg-white text-[#0f172a]">
+    {/* violet corners + gold frame */}
+    <div className="absolute -left-10 -top-10 h-24 w-24 rotate-45 bg-[#5b21b6]" />
+    <div className="absolute -right-10 -top-10 h-24 w-24 rotate-45 bg-[#5b21b6]" />
+    <div className="absolute -bottom-10 -left-10 h-24 w-24 rotate-45 bg-[#5b21b6]" />
+    <div className="absolute -bottom-10 -right-10 h-24 w-24 rotate-45 bg-[#5b21b6]" />
+    <div className="absolute inset-2 rounded-md border-2 border-[#fbbf24]" />
+    <div className="relative flex h-full flex-col items-center justify-center px-[10%] text-center">
+      {/* School name arched over the logo (like a board certificate) */}
+      {schoolName ? (
+        <div className="relative -mb-[2%] w-[78%]">
+          <svg viewBox="0 0 400 110" className="w-full" aria-label={schoolName} role="img">
+            <defs>
+              <path id="cert-school-arc" d="M 8 102 Q 200 -8 392 102" />
+            </defs>
+            <text fill="#4c1d95" fontFamily="'Old English Text MT', 'UnifrakturMaguntia', Georgia, serif" fontWeight="700" fontSize={Math.max(11, Math.min(26, Math.floor(430 / (schoolName.length * 0.6))))} letterSpacing="0.5">
+              <textPath href="#cert-school-arc" startOffset="50%" textAnchor="middle">{schoolName}</textPath>
+            </text>
+          </svg>
+          {schoolLogo
+            ? <img src={schoolLogo} alt="" crossOrigin="anonymous" className="absolute bottom-[2%] left-1/2 h-[46%] w-auto -translate-x-1/2 object-contain" />
+            : <Trophy className="absolute bottom-[4%] left-1/2 h-[38%] w-auto -translate-x-1/2 text-[#f59e0b]" strokeWidth={1.8} />}
+        </div>
+      ) : (
+        <Trophy className="h-[9%] w-[9%] text-[#f59e0b]" strokeWidth={1.8} />
+      )}
+      <p className="mt-1 text-[clamp(14px,4.2cqw,30px)] font-extrabold leading-none text-[#4c1d95]" style={{ fontSize: 'clamp(14px, 3.4vw, 26px)' }}>Certificate</p>
+      <p className="text-[clamp(10px,1.8vw,15px)] font-bold text-[#4c1d95]">of Achievement</p>
+      <p className="mt-2 text-[clamp(8px,1.2vw,11px)] text-[#475569]">This is to certify that</p>
+      <p className="mt-1 border-b border-[#c4b5fd] px-4 pb-0.5 font-serif text-[clamp(13px,2.6vw,22px)] italic font-bold text-[#6d28d9]">{studentName || 'Student'}</p>
+      <p className="mt-2 text-[clamp(8px,1.2vw,11px)] text-[#475569]">has been awarded</p>
+      <p className="text-[clamp(9px,1.4vw,13px)] font-bold text-[#0f172a]">{item?.title || 'Achievement'}</p>
+      <p className="text-[clamp(8px,1.2vw,11px)] text-[#475569]">on {formatDate(item?.date)}.</p>
+      <div className="mt-[4%] flex w-full items-end justify-between text-[clamp(7px,1vw,10px)] text-[#475569]">
+        <span className="flex flex-col items-center">
+          <span className="px-3 font-serif font-semibold italic text-[#5b21b6]">{classTeacherName || ' '}</span>
+          <span className="border-t border-[#94a3b8] px-3 pt-0.5">Class Teacher</span>
+        </span>
+        <span className="flex flex-col items-center">
+          <span className="px-3 font-serif font-semibold italic text-[#5b21b6]">{principalName || ' '}</span>
+          <span className="border-t border-[#94a3b8] px-3 pt-0.5">Principal</span>
+        </span>
+      </div>
+    </div>
+  </div>
+));
+GeneratedCertificate.displayName = 'GeneratedCertificate';
 
 /* ------------------------------------------------------------------ */
 /*  View                                                               */
 /* ------------------------------------------------------------------ */
 
 const AchievementsView = () => {
-  const location = useLocation();
+  const { profile } = useStudentDashboard() || {};
+  const [classTeacherName, setClassTeacherName] = useState(() => peekCachedJson(`${API_BASE}/api/student/auth/class-teacher`)?.data?.teacher?.name || '');
+  useEffect(() => {
+    fetchCachedJson(`${API_BASE}/api/student/auth/class-teacher`, { ttlMs: 5 * 60 * 1000 })
+      .then(({ data }) => setClassTeacherName(data?.teacher?.name || ''))
+      .catch(() => {});
+  }, []);
   const [student, setStudent] = useState(null);
+  const [academicContext, setAcademicContext] = useState(null);
   const [achievements, setAchievements] = useState([]);
-  const [systemBadges, setSystemBadges] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [highlightedAchievementId, setHighlightedAchievementId] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('all');
-  const [sessionFilter, setSessionFilter] = useState('all');
-  const [page, setPage] = useState(1);
-
   useEffect(() => {
     const fetchAchievements = async () => {
       setLoading(true);
@@ -208,27 +210,15 @@ const AchievementsView = () => {
       try {
         const token = localStorage.getItem('token');
         if (!token) throw new Error('Please login again.');
-
-        const [achievementsRes, badgesRes] = await Promise.allSettled([
-          fetchCachedJson(STUDENT_ACHIEVEMENTS_ENDPOINT, {
-            ttlMs: STUDENT_ACHIEVEMENTS_CACHE_TTL_MS,
-            fetchOptions: {
-              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            },
-          }),
-          fetch(`${API_BASE}/api/student/auth/system-badges`, {
-            headers: { Authorization: `Bearer ${token}` },
-          }).then((r) => (r.ok ? r.json() : { data: [] })),
-        ]);
-
-        if (achievementsRes.status === 'fulfilled') {
-          const { data } = achievementsRes.value;
-          setStudent(data?.student || null);
-          setAchievements(Array.isArray(data?.achievements) ? data.achievements : []);
-        }
-        if (badgesRes.status === 'fulfilled') {
-          setSystemBadges(Array.isArray(badgesRes.value?.data) ? badgesRes.value.data : []);
-        }
+        const { data } = await fetchCachedJson(STUDENT_ACHIEVEMENTS_ENDPOINT, {
+          ttlMs: STUDENT_ACHIEVEMENTS_CACHE_TTL_MS,
+          fetchOptions: {
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          },
+        });
+        setStudent(data?.student || null);
+        setAcademicContext(data?.academicContext || null);
+        setAchievements(Array.isArray(data?.achievements) ? data.achievements : []);
       } catch (err) {
         setError(err.message || 'Unable to load achievements');
         setStudent(null);
@@ -237,289 +227,344 @@ const AchievementsView = () => {
         setLoading(false);
       }
     };
-
     fetchAchievements();
   }, []);
 
-  const totalCount = achievements.length;
-  const latestDate = useMemo(() => {
-    if (!achievements.length) return 'N/A';
-    return formatDate(achievements[0]?.date);
-  }, [achievements]);
+  return (
+    <AchievementGallery
+      achievements={achievements}
+      academicContext={academicContext}
+      student={student}
+      profile={profile}
+      classTeacherName={classTeacherName}
+      loading={loading}
+      error={error}
+    />
+  );
+};
 
-  const sessionOptions = useMemo(() => {
-    const seen = new Set();
-    const list = [];
-    achievements.forEach((item) => {
-      const label = deriveSessionLabel(item?.date);
-      if (!seen.has(label)) {
-        seen.add(label);
-        list.push(label);
-      }
-    });
-    return list;
-  }, [achievements]);
-
-  const topCategory = useMemo(() => {
-    const counts = {};
-    achievements.forEach((item) => {
-      const key = item?.category || 'Other';
-      counts[key] = (counts[key] || 0) + 1;
-    });
-    const entries = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-    return entries[0]?.[0] || 'N/A';
-  }, [achievements]);
-
-  const filteredAchievements = useMemo(() => {
-    return achievements.filter((item) => {
-      const matchesCategory = categoryFilter === 'all' || (item?.category || 'Other') === categoryFilter;
-      const matchesSession = sessionFilter === 'all' || deriveSessionLabel(item?.date) === sessionFilter;
-      return matchesCategory && matchesSession;
-    });
-  }, [achievements, categoryFilter, sessionFilter]);
-
+export const AchievementGallery = ({
+  achievements, academicContext, student, profile, classTeacherName, loading, error, onRetry, fetchUploadedCertificate, isParent = false,
+}) => {
+  const location = useLocation();
+  const targetAchievementId = new URLSearchParams(location.search).get('achievementId') || '';
+  const Container = isParent ? 'section' : 'main';
+  const [selectedSessions, setSelectedSessions] = useState(null); // null = current session
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState('');
+  const [fullscreen, setFullscreen] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const certRef = useRef(null);
+  const certBigRef = useRef(null);
+  const filterRef = useRef(null);
   useEffect(() => {
-    setPage(1);
-  }, [categoryFilter, sessionFilter]);
+    if (!filterOpen) return undefined;
+    const onDown = (e) => { if (filterRef.current && !filterRef.current.contains(e.target)) setFilterOpen(false); };
+    const onKey = (e) => { if (e.key === 'Escape') setFilterOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [filterOpen]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredAchievements.length / PAGE_SIZE));
-  const pageAchievements = filteredAchievements.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
-
-  const targetAchievementId = useMemo(
-    () => new URLSearchParams(location.search).get('achievementId') || '',
-    [location.search],
+  const withIds = useMemo(
+    () => achievements.map((item, idx) => ({ item, id: resolveAchievementId(item, idx) })),
+    [achievements],
+  );
+  const targetSession = sessionKey(withIds.find(({ id }) => id === targetAchievementId)?.item?.session);
+  const sessionOptions = useMemo(() => {
+    const options = new Map();
+    const add = (session, className) => {
+      const key = sessionKey(session);
+      if (!key) return;
+      const option = options.get(key) || { key, session, classes: new Set() };
+      const name = displayClassName(className);
+      if (name) option.classes.add(name);
+      options.set(key, option);
+    };
+    add(academicContext?.activeSession, academicContext?.className || student?.grade);
+    achievements.forEach((a) => add(a?.session, a?.className));
+    (academicContext?.history || []).forEach((h) => add(h.session, h.className));
+    return [...options.values()].map((o) => ({
+      key: o.key,
+      label: [...o.classes].join(', ') || o.session,
+    }));
+  }, [achievements, academicContext, student?.grade]);
+  const selectedSessionKeys = useMemo(
+    () => {
+      if (selectedSessions) return selectedSessions;
+      if (targetSession) return [targetSession];
+      // Default: the school's active session (falls back to the newest one listed)
+      const activeKey = sessionKey(academicContext?.activeSession);
+      if (activeKey && sessionOptions.some((o) => o.key === activeKey)) return [activeKey];
+      return sessionOptions[0] ? [sessionOptions[0].key] : [];
+    },
+    [selectedSessions, targetSession, sessionOptions, academicContext?.activeSession]
+  );
+  const inSelectedSession = useCallback(
+    (item) => !sessionOptions.length || !item?.session || selectedSessionKeys.includes(sessionKey(item.session)),
+    [selectedSessionKeys, sessionOptions.length],
   );
 
+  const counts = useMemo(() => {
+    const scoped = achievements.filter(inSelectedSession);
+    const c = { all: scoped.length };
+    scoped.forEach((item) => { const k = item?.category || 'Other'; c[k] = (c[k] || 0) + 1; });
+    return c;
+  }, [achievements, inSelectedSession]);
+
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return withIds.filter(({ item }) => {
+      const matchesCategory = categoryFilter === 'all' || (item?.category || 'Other') === categoryFilter;
+      const matchesQuery = !q || [item?.title, item?.description, item?.category].some((v) => String(v || '').toLowerCase().includes(q));
+      return matchesCategory && matchesQuery && inSelectedSession(item);
+    });
+  }, [withIds, categoryFilter, query, inSelectedSession]);
+
+  // Deep link (?achievementId=…) selects that achievement; otherwise the first in view
   useEffect(() => {
-    if (!targetAchievementId || loading || filteredAchievements.length === 0) return;
-    const foundIndex = filteredAchievements.findIndex(
-      (item, idx) => resolveAchievementId(item, idx) === targetAchievementId,
-    );
-    if (foundIndex === -1) return;
-    setPage(Math.floor(foundIndex / PAGE_SIZE) + 1);
-  }, [filteredAchievements, loading, targetAchievementId]);
-
+    if (targetAchievementId && withIds.some((x) => x.id === targetAchievementId)) setSelectedId(targetAchievementId);
+  }, [targetAchievementId, withIds]);
   useEffect(() => {
-    if (!targetAchievementId || highlightedAchievementId) return;
-    const element = document.getElementById(`achievement-card-${targetAchievementId}`);
-    if (!element) return;
-    element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setHighlightedAchievementId(targetAchievementId);
-    const timeoutId = window.setTimeout(() => setHighlightedAchievementId(''), 2500);
-    return () => window.clearTimeout(timeoutId);
-  }, [page, targetAchievementId, highlightedAchievementId]);
+    setSelectedId((current) => visible.some((x) => x.id === current) ? current : visible[0]?.id || '');
+  }, [visible]);
 
-  const studentLine = student?.name
-    ? `${student.name}${student?.grade ? ` · ${student.grade}${student?.section ? `-${student.section}` : ''}` : ''}`
-    : 'Every milestone you have earned, in one place';
+  const selected = withIds.find((x) => x.id === selectedId)?.item || null;
+  const certUrl = selected?.certificateUrl || '';
 
-  const STATS = [
-    { Icon: Trophy, label: 'Total achievements', value: totalCount, tint: '#8b5cf6' },
-    { Icon: Calendar, label: 'Latest', value: latestDate, tint: '#0ea5e9' },
-    { Icon: Award, label: 'Top category', value: getCategoryMeta(topCategory).label || topCategory, tint: '#f59e0b' },
-    { Icon: Sparkles, label: 'Badges earned', value: systemBadges.length, tint: '#10b981' },
-  ];
+  const downloadCertificate = async () => {
+    if (!selected || downloading) return;
+    const filename = String(selected.title || 'certificate').replace(/[^\w-]+/g, '_');
+    setDownloading(true);
+    try {
+      if (certUrl) {
+        const response = await (fetchUploadedCertificate ? fetchUploadedCertificate(selected) : fetch(certUrl));
+        if (!response.ok) throw new Error('Unable to fetch uploaded certificate');
+        const blob = await response.blob();
+        const extension = CERTIFICATE_EXTENSIONS[blob.type]
+          || certUrl.match(/\.(pdf|jpe?g|png|webp|gif|heic|heif)(?:[?#]|$)/i)?.[1]
+          || 'pdf';
+        const url = URL.createObjectURL(blob);
+        try {
+          saveCertificate(url, `${filename}.${extension}`);
+        } finally {
+          setTimeout(URL.revokeObjectURL.bind(URL, url), 1000);
+        }
+        return;
+      }
+
+      const preview = (fullscreen ? certBigRef : certRef).current;
+      const image = renderCertificateImage({
+        item: selected,
+        studentName: student?.name,
+        schoolName: profile?.schoolName,
+        classTeacherName,
+        principalName: profile?.principalName,
+        logo: preview?.querySelector('img'),
+      });
+      saveCertificate(image, `${filename}.png`);
+    } catch {
+      toast.error(certUrl ? 'Unable to retrieve the uploaded certificate.' : 'Unable to render the certificate image.');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const certificateBody = (big = false) => (
+    certUrl && isImageUrl(certUrl) ? (
+      <img src={certUrl} alt={`${selected?.title || 'Achievement'} certificate`} className={`w-full rounded-lg object-contain ${big ? 'max-h-[85vh]' : ''}`} />
+    ) : certUrl && isPdfUrl(certUrl) ? (
+      <iframe src={certUrl} title="Certificate" className={`w-full rounded-lg border-0 ${big ? 'h-[85vh]' : 'aspect-[1.414/1]'}`} />
+    ) : (
+      <GeneratedCertificate ref={big ? certBigRef : certRef} item={selected} studentName={student?.name} schoolName={String(profile?.schoolName || '').trim()} schoolLogo={String(profile?.schoolLogo || '').trim()} classTeacherName={classTeacherName} principalName={String(profile?.principalName || '').trim()} />
+    )
+  );
 
   return (
-    <div
-      className="min-h-full p-4 sm:p-6"
-      style={{ background: 'linear-gradient(180deg, #f5f7fb 0%, #eef2f9 100%)' }}
-    >
-      {/* decorative blurred colour blobs */}
-      <div className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div
-          className="absolute -left-24 -top-24 h-72 w-72 rounded-full opacity-40 blur-3xl"
-          style={{ background: 'radial-gradient(circle, rgba(139,92,246,0.32), transparent 70%)' }}
-        />
-        <div
-          className="absolute -bottom-32 right-0 h-80 w-80 rounded-full opacity-40 blur-3xl"
-          style={{ background: 'radial-gradient(circle, rgba(16,185,129,0.24), transparent 70%)' }}
-        />
-      </div>
-
-      <Motion.div
-        variants={listV}
-        initial="hidden"
-        animate="show"
-        className="relative mx-auto max-w-5xl space-y-5"
-      >
-        {/* ── Header ── */}
-        <Motion.div variants={itemV} className="rounded-[24px] p-5 sm:p-6" style={glass}>
-          <div className="flex items-center gap-3.5">
-            <SoftIcon Icon={Trophy} tint="#8b5cf6" size="lg" />
-            <div className="min-w-0">
-              <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">My Achievements</h1>
-              <p className="mt-0.5 truncate text-sm text-slate-500">{studentLine}</p>
-            </div>
-          </div>
-        </Motion.div>
-
-        {/* ── Stats ── */}
-        <Motion.div variants={listV} className="grid grid-cols-2 gap-3.5 md:grid-cols-4">
-          {STATS.map((s) => (
-            <StatTile key={s.label} Icon={s.Icon} label={s.label} value={loading ? '—' : s.value} tint={s.tint} />
-          ))}
-        </Motion.div>
-
-        {/* ── Earned badges ── */}
-        {systemBadges.length > 0 && (
-          <Motion.div variants={itemV} className="rounded-[24px] p-5" style={glass}>
-            <div className="mb-3 flex items-center gap-2">
-              <Medal size={16} className="text-emerald-600" strokeWidth={2} />
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Earned badges</h2>
-            </div>
-            <div className="flex flex-wrap gap-2.5">
-              {systemBadges.map((badge) => (
-                <div
-                  key={badge.id}
-                  className="flex items-center gap-2.5 rounded-xl border border-white/70 bg-white/55 px-3 py-2"
-                >
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-                    <Medal size={15} strokeWidth={2} />
-                  </span>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-slate-800">{badge.label}</p>
-                    {badge.description && <p className="text-[11px] text-slate-400">{badge.description}</p>}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Motion.div>
-        )}
-
-        {/* ── Filters ── */}
-        <Motion.div variants={itemV} className="rounded-[24px] p-4 sm:p-5" style={glass}>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
-            <div className="min-w-0">
-              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">Category</p>
-              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-0.5">
-                {CATEGORY_FILTERS.map((cat) => {
+    <Container aria-label="Achievements" className="m-3 flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-slate-200/80 bg-[#f8f9fd] p-4 text-slate-900 shadow-sm sm:rounded-3xl sm:px-5">
+      {/* Title on the left; filter + search on the right */}
+      <div className="mb-3 flex shrink-0 flex-wrap items-center gap-2">
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white"><Trophy className="h-4.5 w-4.5" /></span>
+        <div className="min-w-0">
+          <h1 className="text-lg font-bold tracking-tight sm:text-xl">Achievements</h1>
+          {categoryFilter !== 'all' && <p className="text-[11px] font-medium text-violet-700">{getCategoryMeta(categoryFilter).label}</p>}
+        </div>
+        <div className={`ml-auto flex items-center justify-end gap-2 ${searchOpen ? 'w-full sm:w-auto' : ''}`}>
+          {/* Search: icon first; tapping it opens the box */}
+          {searchOpen ? (
+            <label className="relative min-w-0 flex-1 sm:w-56 sm:flex-none">
+              <span className="sr-only">Search achievements</span>
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === 'Escape') { setQuery(''); setSearchOpen(false); } }} placeholder="Search achievements..." className="w-full rounded-full border border-slate-200 bg-white py-1.5 pl-9 pr-8 text-xs outline-none focus:border-violet-400 focus:ring-2 focus:ring-violet-100" />
+              <button type="button" onClick={() => { setQuery(''); setSearchOpen(false); }} aria-label="Close search" className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-slate-400 hover:text-slate-600"><X className="h-3.5 w-3.5" /></button>
+            </label>
+          ) : (
+            <button type="button" onClick={() => setSearchOpen(true)} aria-label="Search achievements" title="Search" className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm hover:bg-slate-50">
+              <Search className="h-4 w-4" />
+            </button>
+          )}
+          <div ref={filterRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setFilterOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={filterOpen}
+              aria-label="Filter achievements"
+              title="Filter"
+              className={`relative grid h-9 w-9 place-items-center rounded-full border shadow-sm transition ${filterOpen || categoryFilter !== 'all' ? 'border-violet-300 bg-violet-50 text-violet-700' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}
+            >
+              <Filter className="h-4 w-4" />
+              {categoryFilter !== 'all' && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-violet-600" />}
+            </button>
+            {filterOpen && (
+              <div role="menu" aria-label="Achievement categories" className="absolute right-0 top-full z-30 mt-2 w-52 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                {CATEGORY_FILTERS.filter((cat) => cat === 'all' || counts[cat]).map((cat) => {
                   const active = categoryFilter === cat;
+                  const Icon = cat === 'all' ? LayoutGrid : getCategoryMeta(cat).Icon;
                   return (
                     <button
                       key={cat}
                       type="button"
-                      onClick={() => setCategoryFilter(cat)}
-                      className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition active:scale-95 ${
-                        active
-                          ? 'bg-violet-600 text-white shadow-sm'
-                          : 'border border-slate-200 bg-white/60 text-slate-500 hover:bg-white'
-                      }`}
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => { setCategoryFilter(cat); setFilterOpen(false); }}
+                      className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs font-semibold transition ${active ? 'bg-violet-700 text-white' : 'text-slate-700 hover:bg-violet-50'}`}
                     >
-                      {cat === 'all' ? 'All' : getCategoryMeta(cat).label}
+                      <Icon className="h-3.5 w-3.5" />
+                      <span className="flex-1">{cat === 'all' ? 'All' : getCategoryMeta(cat).label}</span>
+                      <span className={`rounded-full px-1.5 text-[10px] ${active ? 'bg-white/25' : 'bg-slate-100 text-slate-500'}`}>{counts[cat] || 0}</span>
                     </button>
                   );
                 })}
               </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="achievement-session-filter"
-                className="mb-2 block text-[11px] font-semibold uppercase tracking-wide text-slate-400"
-              >
-                Session
-              </label>
-              <select
-                id="achievement-session-filter"
-                value={sessionFilter}
-                onChange={(e) => setSessionFilter(e.target.value)}
-                className="w-full rounded-xl border border-white/70 bg-white/60 px-3 py-2 text-sm font-medium text-slate-600 outline-none focus:border-violet-300 focus:ring-2 focus:ring-violet-100 sm:w-auto"
-              >
-                <option value="all">All sessions</option>
-                {sessionOptions.map((session) => (
-                  <option key={session} value={session}>
-                    {session}
-                  </option>
-                ))}
-              </select>
-            </div>
+            )}
           </div>
-        </Motion.div>
-
-        {/* ── List ── */}
-        <div className="space-y-3.5">
-          {loading ? (
-            <div className="rounded-[24px] p-10 text-center" style={glass}>
-              <Loader2 size={20} className="mx-auto mb-2 animate-spin text-violet-500" />
-              <p className="text-sm text-slate-400">Loading achievements…</p>
-            </div>
-          ) : error ? (
-            <div className="rounded-[24px] border border-rose-200/70 bg-rose-50/70 px-4 py-3 text-sm text-rose-700">
-              {error}
-            </div>
-          ) : achievements.length === 0 ? (
-            <EmptyState
-              Icon={Award}
-              title="No achievements yet"
-              hint="When a teacher records an achievement for you, it will appear here."
-            />
-          ) : filteredAchievements.length === 0 ? (
-            <EmptyState Icon={CircleSlash} title="Nothing matches this filter" hint="Try a different category or session." />
-          ) : (
-            <>
-              <p className="px-1 text-xs text-slate-400">
-                Showing {pageAchievements.length} of {filteredAchievements.length} achievement
-                {filteredAchievements.length !== 1 ? 's' : ''}
-                {filteredAchievements.length !== totalCount ? ` (filtered from ${totalCount})` : ''}
-              </p>
-
-              <AnimatePresence mode="popLayout">
-                <Motion.div key={`${categoryFilter}-${sessionFilter}-${page}`} variants={listV} initial="hidden" animate="show" className="space-y-3.5">
-                  {pageAchievements.map((item, localIdx) => {
-                    const globalIdx = (page - 1) * PAGE_SIZE + localIdx;
-                    const achievementId = resolveAchievementId(item, globalIdx);
-                    return (
-                      <AchievementRow
-                        key={achievementId}
-                        item={item}
-                        achievementId={achievementId}
-                        highlighted={highlightedAchievementId === achievementId}
-                      />
-                    );
-                  })}
-                </Motion.div>
-              </AnimatePresence>
-
-              {filteredAchievements.length > PAGE_SIZE && (
-                <div className="flex items-center justify-center gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    disabled={page === 1}
-                    className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/70 bg-white/60 text-slate-500 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <ChevronLeft className="h-4 w-4" />
-                  </button>
-                  {Array.from({ length: totalPages }).map((_, i) => (
-                    <button
-                      key={i}
-                      type="button"
-                      onClick={() => setPage(i + 1)}
-                      className={`h-8 min-w-8 rounded-xl px-2.5 text-xs font-semibold transition ${
-                        page === i + 1
-                          ? 'bg-violet-600 text-white shadow-sm'
-                          : 'border border-white/70 bg-white/60 text-slate-500 hover:bg-white'
-                      }`}
-                    >
-                      {i + 1}
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    disabled={page === totalPages}
-                    className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/70 bg-white/60 text-slate-500 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <ChevronRight className="h-4 w-4" />
-                  </button>
-                </div>
-              )}
-            </>
+          {sessionOptions.length > 0 && (
+            <details className="relative min-w-0">
+              <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-800">
+                <span className="max-w-[11rem] truncate">
+                  {sessionOptions.filter((o) => selectedSessionKeys.includes(o.key)).map((o) => o.label).join(', ') || 'Select classes'}
+                </span>
+                <ChevronDown size={14} aria-hidden="true" className="shrink-0" />
+              </summary>
+              <fieldset className="absolute right-0 z-30 mt-2 max-h-56 w-64 max-w-[calc(100vw-2rem)] space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-lg">
+                <legend className="sr-only">Show achievements from these classes</legend>
+                {sessionOptions.map((option) => (
+                  <label key={option.key} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm text-slate-700 hover:bg-slate-50">
+                    <input
+                      type="checkbox"
+                      className="accent-violet-600"
+                      checked={selectedSessionKeys.includes(option.key)}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setSelectedSessions((prev) => {
+                          const keys = prev ?? selectedSessionKeys;
+                          return checked ? [...new Set([...keys, option.key])] : keys.filter((k) => k !== option.key);
+                        });
+                      }}
+                    />
+                    {option.label}
+                  </label>
+                ))}
+              </fieldset>
+            </details>
           )}
         </div>
-      </Motion.div>
-    </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 custom-scrollbar">
+        {loading ? (
+          <div className="grid gap-3 lg:grid-cols-2" role="status" aria-label="Loading achievements">
+            <div className="space-y-2">{[0, 1, 2, 3].map((i) => <div key={i} className="h-16 animate-pulse rounded-2xl bg-white shadow-sm" />)}</div>
+            <div className="hidden h-72 animate-pulse rounded-2xl bg-white shadow-sm lg:block" />
+          </div>
+        ) : error ? (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}{onRetry && <button type="button" onClick={onRetry} className="ml-3 font-semibold underline">Try again</button>}</div>
+        ) : achievements.length === 0 ? (
+          <EmptyState Icon={Award} title="No achievements yet" hint={isParent ? "Achievements recorded for your child appear here." : "When a teacher records an achievement for you, it will appear here."} />
+        ) : visible.length === 0 ? (
+          <EmptyState Icon={CircleSlash} title="Nothing matches" hint="Try a different category or search." />
+        ) : (
+          <div className="grid items-start gap-3 lg:grid-cols-2">
+            {/* List */}
+            <div className="space-y-2">
+              {visible.map(({ item, id }) => {
+                const meta = getCategoryMeta(item?.category);
+                const active = id === selectedId;
+                return (
+                  <button
+                    key={id}
+                    id={`achievement-card-${id}`}
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(id);
+                      // Phones & tablets: no side panel — the tap opens the certificate itself
+                      if (window.matchMedia?.('(max-width: 1023.98px)').matches) setFullscreen(true);
+                    }}
+                    aria-pressed={active}
+                    className={`flex w-full items-center gap-3 rounded-2xl border px-3 py-2.5 text-left shadow-sm transition ${active ? 'border-violet-300 bg-violet-50' : 'border-slate-200/80 bg-white hover:shadow-md'}`}
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-white" style={{ background: meta.tint }}>
+                      <meta.Icon className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-bold text-slate-900">{item?.title || 'Achievement'}</span>
+                      <span className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                        <span className="inline-flex items-center gap-1"><Calendar className="h-3 w-3" />{formatDate(item?.date)}</span>
+                        <span className="rounded-full px-2 py-0.5 font-semibold text-white" style={{ background: meta.tint }}>{meta.label}</span>
+                      </span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Certificate */}
+            {selected && (
+              <section className="hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm lg:sticky lg:top-0 lg:block" aria-label="Certificate">
+                <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-3 py-2.5">
+                  <Medal className="h-5 w-5 text-violet-600" />
+                  <h2 className="text-sm font-bold">Certificate</h2>
+                  <div className="ml-auto flex gap-1.5">
+                    <button type="button" onClick={downloadCertificate} disabled={downloading} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">
+                      {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} Download
+                    </button>
+                    <button type="button" onClick={() => setFullscreen(true)} className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                      <Maximize2 className="h-3.5 w-3.5" /> View Fullscreen
+                    </button>
+                  </div>
+                </div>
+                <div className="p-3">
+                  {certificateBody(false)}
+                  {selected?.description && <p className="mt-2 text-xs text-slate-500">{selected.description}</p>}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+
+      {fullscreen && selected && createPortal(
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-900/80 p-4" onClick={() => setFullscreen(false)}>
+          <div className="relative w-full max-w-5xl" onClick={(e) => e.stopPropagation()}>
+            <div className="absolute -top-11 right-0 flex items-center gap-2">
+              <button type="button" onClick={downloadCertificate} disabled={downloading} className="inline-flex items-center gap-1 rounded-full bg-white/90 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-white disabled:opacity-50">
+                {downloading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />} Download
+              </button>
+              <button type="button" onClick={() => setFullscreen(false)} aria-label="Close" className="rounded-full bg-white/90 p-1.5 text-slate-700 hover:bg-white">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            {certificateBody(true)}
+          </div>
+        </div>,
+        document.body,
+      )}
+    </Container>
   );
 };
 

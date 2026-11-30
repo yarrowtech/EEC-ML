@@ -17,6 +17,54 @@ const { initializeWebPush } = require('../utils/webPushService');
 const { EVENTS, publishNotice } = require('../services/communicationService');
 const { logStudentPortalEvent, logStudentPortalError } = require('../utils/studentPortalLogger');
 const { userNotificationsCache } = require('../utils/responseCache');
+const Admin = require('../models/Admin');
+const School = require('../models/School');
+const NotificationSeenState = require('../models/NotificationSeenState');
+
+const photoUrl = (value) => {
+  if (!value) return '';
+  if (typeof value === 'string') return value;
+  return value.secure_url || value.url || '';
+};
+
+// Attach the poster's photo (senderAvatar) so the bell can show who posted:
+// teacher → their profile photo; admin → their avatar, else the school logo.
+// One batched lookup per model, not one per notification.
+const attachSenderAvatars = async (items) => {
+  const ids = (list) => [...new Set(list.filter(Boolean).map(String))];
+  const teacherIds = ids(items.map((n) => n.createdByTeacherId));
+  const adminIds = ids(items.filter((n) => !n.createdByTeacherId && !n.createdByParentId).map((n) => n.createdBy));
+  const schoolIds = ids(items.map((n) => n.schoolId));
+
+  const [teachers, admins, schools] = await Promise.all([
+    teacherIds.length ? TeacherUser.find({ _id: { $in: teacherIds } }).select('profilePic name').lean() : [],
+    adminIds.length ? Admin.find({ _id: { $in: adminIds } }).select('avatar name').lean() : [],
+    schoolIds.length ? School.find({ _id: { $in: schoolIds } }).select('logo name').lean() : [],
+  ]);
+  const byId = (list) => new Map(list.map((doc) => [String(doc._id), doc]));
+  const teacherMap = byId(teachers);
+  const adminMap = byId(admins);
+  const schoolMap = byId(schools);
+
+  return items.map((n) => {
+    let senderAvatar = '';
+    let senderName = '';
+    let senderKind = '';
+    if (n.createdByTeacherId) {
+      const teacher = teacherMap.get(String(n.createdByTeacherId));
+      senderAvatar = photoUrl(teacher?.profilePic);
+      senderName = teacher?.name || n.createdByName || 'Teacher';
+      senderKind = 'teacher';
+    } else if (!n.createdByParentId) {
+      // School admin / system notices: shown as the school (its logo first)
+      const school = schoolMap.get(String(n.schoolId));
+      senderAvatar = photoUrl(school?.logo) || photoUrl(adminMap.get(String(n.createdBy))?.avatar);
+      senderName = school?.name || 'School';
+      senderKind = 'school';
+    }
+    return { ...n, ...(senderAvatar ? { senderAvatar } : {}), senderName, senderKind };
+  });
+};
 
 const router = express.Router();
 router.use(userNotificationsCache.invalidateOnWrite);
@@ -794,9 +842,19 @@ router.get('/user', authAnyUser, userNotificationsCache.cache, async (req, res) 
     // won't let a plain $set touch createdAt on an update, but it always
     // bumps updatedAt, so that's the reliable "how recently did this change"
     // signal for sorting.
-    const items = await Notification.find(filter)
+    const rawItems = await Notification.find(filter)
       .sort({ updatedAt: -1 })
       .lean();
+    // Older lesson-plan publishes created the same "new content" notice on every
+    // re-publish — show each one once (newest copy).
+    const seenSmartTeaching = new Set();
+    const items = rawItems.filter((item) => {
+      if (item.title !== 'New Smart Teaching content published') return true;
+      const key = [item.message, String(item.classId || ''), String(item.sectionId || '')].join('|');
+      if (seenSmartTeaching.has(key)) return false;
+      seenSmartTeaching.add(key);
+      return true;
+    });
 
     const unseenViewIds = items
       .filter((item) => !(item.viewedBy || []).some((v) => String(v.userId) === String(userId)))
@@ -812,7 +870,7 @@ router.get('/user', authAnyUser, userNotificationsCache.cache, async (req, res) 
     }
 
     // Add isRead flag for each notification
-    const itemsWithReadStatus = items.map(item => ({
+    const itemsWithReadStatus = (await attachSenderAvatars(items)).map(item => ({
       ...item,
       isRead: hasUserEntry(item.readBy, userId)
     }));
@@ -1024,6 +1082,62 @@ router.post('/user/read-all', authAnyUser, async (req, res) => {
       targetId: req.user?.id,
     });
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ── Cross-device "seen" state ───────────────────────────────────────────
+// Read markers for items that are not Notification documents (e.g. ungraded
+// submission alerts) and per-module "visited" lists. Stored per user so
+// "mark all as read" on one device shows as read on every device.
+const SEEN_SCOPES = new Set(['teacher', 'student', 'parent', 'admin', 'staff', 'principal']);
+const MAX_SEEN_PER_KEY = 2000;
+const cleanSeenState = (raw) => {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  Object.entries(raw).slice(0, 50).forEach(([key, list]) => {
+    if (!/^[\w-]{1,64}$/.test(key) || !Array.isArray(list)) return;
+    out[key] = Array.from(new Set(list.map((v) => String(v || '').slice(0, 200)).filter(Boolean))).slice(-MAX_SEEN_PER_KEY);
+  });
+  return out;
+};
+
+router.get('/user/seen-state', authAnyUser, async (req, res) => {
+  // #swagger.tags = ['Notifications']
+  try {
+    const scope = String(req.query?.scope || '').toLowerCase();
+    if (!SEEN_SCOPES.has(scope)) return res.status(400).json({ error: 'Invalid scope' });
+    const userId = toObjectIdIfPossible(req.user?.id);
+    if (!userId) return res.status(401).json({ error: 'User not authenticated' });
+    const doc = await NotificationSeenState.findOne({ userId, scope }).select('seen').lean();
+    res.set('Cache-Control', 'no-store');
+    return res.json({ seen: cleanSeenState(doc?.seen) });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// Merges (union) — never removes markers another device already saved.
+router.put('/user/seen-state', authAnyUser, async (req, res) => {
+  // #swagger.tags = ['Notifications']
+  try {
+    const scope = String(req.body?.scope || '').toLowerCase();
+    if (!SEEN_SCOPES.has(scope)) return res.status(400).json({ error: 'Invalid scope' });
+    const userId = toObjectIdIfPossible(req.user?.id);
+    if (!userId) return res.status(401).json({ error: 'User not authenticated' });
+    const incoming = cleanSeenState(req.body?.seen);
+    const existing = await NotificationSeenState.findOne({ userId, scope }).select('seen').lean();
+    const merged = cleanSeenState(existing?.seen);
+    Object.entries(incoming).forEach(([key, list]) => {
+      merged[key] = Array.from(new Set([...(merged[key] || []), ...list])).slice(-MAX_SEEN_PER_KEY);
+    });
+    await NotificationSeenState.updateOne(
+      { userId, scope },
+      { $set: { seen: merged, userType: String(req.userType || '') } },
+      { upsert: true }
+    );
+    return res.json({ seen: merged });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 

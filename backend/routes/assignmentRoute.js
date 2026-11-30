@@ -8,6 +8,8 @@ const { createResponseCache } = require('../utils/responseCache');
 // here (create/update/publish/submit/grade/delete) clears it immediately.
 const parentHomeworkCache = createResponseCache({ ttlMs: 30 * 1000 });
 router.use(parentHomeworkCache.invalidateOnWrite);
+const { invalidateSmartLearningMapOnContentWrite } = require('../utils/responseCache');
+router.use(invalidateSmartLearningMapOnContentWrite);
 const crypto = require('crypto');
 const Assignment = require('../models/Assignment');
 const adminAuth = require('../middleware/adminAuth');
@@ -778,6 +780,12 @@ router.delete("/teacher/delete/:id", authTeacher, async (req, res) => {
     }
 });
 
+// A fully objective quiz (MCQ / fill in the blanks / true-false) is marked by
+// the system on submit; its score is final and the teacher cannot change it.
+const isAutoGradedSubmission = (sub) => Boolean(
+    sub?.quizResult && Number(sub.quizResult.pendingMarks || 0) === 0
+);
+
 // Teachers grade assignment submission
 router.post("/teacher/grade", authTeacher, async (req, res) => {
   // #swagger.tags = ['Assignments']
@@ -817,6 +825,9 @@ router.post("/teacher/grade", authTeacher, async (req, res) => {
 
         if (submissionIndex === -1) {
             return res.status(404).json({ error: 'Submission not found' });
+        }
+        if (isAutoGradedSubmission(progress.submissions[submissionIndex])) {
+            return res.status(400).json({ error: 'This submission was auto-graded. Its marks cannot be changed.' });
         }
 
         progress.submissions[submissionIndex].score = numericScore;
@@ -1064,6 +1075,10 @@ router.post("/teacher/grade-bulk", authTeacher, async (req, res) => {
             );
             if (submissionIndex === -1) {
                 failed.push({ index, studentId, assignmentId, reason: 'Submission not found' });
+                return;
+            }
+            if (isAutoGradedSubmission(progress.submissions[submissionIndex])) {
+                failed.push({ index, studentId, assignmentId, reason: 'Auto-graded — marks cannot be changed' });
                 return;
             }
 
@@ -1360,7 +1375,19 @@ router.post("/submit", authStudent, async (req, res) => {
                     : `Auto-graded ${quizResult.autoScore}/${quizResult.objectiveMarks}.`,
                 aiGradingStatus: 'done',
             } : {}),
+            // Fully objective tests (MCQ / fill in the blanks / true-false):
+            // nothing left for the teacher to mark, so grade and release the
+            // result instantly. Quizzes with short answers still wait for review.
+            ...(isQuiz && !quizResult.pendingMarks ? {
+                score: quizResult.autoScore,
+                status: 'graded',
+                gradedAt: new Date(),
+                feedback: `Auto-graded: ${quizResult.autoScore}/${quizResult.objectiveMarks}`,
+                publishedByTeacher: true,
+                publishedAt: new Date(),
+            } : {}),
         };
+        const instantResult = isQuiz && !quizResult.pendingMarks;
 
         progress.submissions.push({
             assignmentId,
@@ -1439,8 +1466,14 @@ router.post("/submit", authStudent, async (req, res) => {
         }
 
         res.status(201).json({
-            message: 'Assignment submitted',
-            status,
+            message: instantResult ? 'Assignment submitted and graded' : 'Assignment submitted',
+            status: instantResult ? 'graded' : status,
+            ...(instantResult ? {
+                score: quizResult.autoScore,
+                totalMarks: quizResult.objectiveMarks,
+                quizResult: { autoScore: quizResult.autoScore, objectiveMarks: quizResult.objectiveMarks, pendingMarks: 0, breakdown: quizResult.breakdown },
+                publishedByTeacher: true,
+            } : {}),
             submittedAt: submissionData.submittedAt,
             submissionText: submissionData.submissionText,
             attachmentUrl: submissionData.attachmentUrl,

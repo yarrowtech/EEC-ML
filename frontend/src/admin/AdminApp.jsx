@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Component, lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import AdminLayout from './AdminLayout';
 import Dashboard from './Dashboard';
@@ -18,6 +18,7 @@ const Routines = lazy(() => import('./Routines'));
 const FloorRoomManagement = lazy(() => import('./pages/FloorRoomManagement'));
 const ExaminationManagement = lazy(() => import('./pages/ExaminationManagement'));
 const AdmitCards = lazy(() => import('./pages/AdmitCards'));
+const ExamAttendance = lazy(() => import('./pages/ExamAttendance'));
 const ParentsManagement = lazy(() => import('./pages/ParentsManagement'));
 const SubjectManagement = lazy(() => import('./pages/SubjectManagement'));
 const AcademicSetup = lazy(() => import('./pages/AcademicSetup'));
@@ -33,13 +34,17 @@ const Support = lazy(() => import('./pages/Support'));
 const NoticeManagement = lazy(() => import('./pages/NoticeManagement'));
 const NoticeDetail = lazy(() => import('./pages/NoticeDetail'));
 const AdminSettings = lazy(() => import('./pages/AdminSettings'));
+const AttendanceSettingsPage = lazy(() => import('./pages/AttendanceSettingsPage'));
 const PaymentGatewaySettings = lazy(() => import('./pages/PaymentGatewaySettings'));
 const StudentPromotion = lazy(() => import('./pages/StudentPromotion'));
 const LeftStudents = lazy(() => import('./pages/LeftStudents'));
 const ReportCardManagement = lazy(() => import('./pages/ReportCardManagement'));
 const HolidayList = lazy(() => import('./pages/HolidayList'));
+const Admissions = lazy(() => import('./pages/Admissions'));
+const AdmissionStatusList = lazy(() => import('./pages/AdmissionStatusList'));
 const CommunityWall = lazy(() => import('../components/CommunityWall'));
 const TeacherFeedbackOverview = lazy(() => import('./pages/TeacherFeedbackOverview'));
+const RolesAccess = lazy(() => import('./pages/RolesAccess'));
 import { useNavigate } from 'react-router-dom';
 import { ADMIN_MENU_ITEMS, ADMIN_MENU_SECTIONS } from './adminConstants';
 import { syncScopeFromProfile } from './utils/adminScope';
@@ -259,9 +264,20 @@ const AdminApp = () => {
   }, [adminProfile]);
 
   const isSuperAdmin = adminProfile?.role === 'super_admin';
+  // Team members (sub-users) only see the modules their access role grants.
+  const teamAccess = adminProfile?.access?.teamMember ? adminProfile.access : null;
+  const canOpenPath = useMemo(() => {
+    if (!teamAccess) return () => true;
+    const allowed = ['/admin/dashboard', ...(teamAccess.paths || [])];
+    return (path) => allowed.some((p) => path === p || path.startsWith(`${p}/`));
+  }, [teamAccess]);
+  const location = useLocation();
 
   const menuItems = useMemo(() => {
-    if (isSuperAdmin) return ADMIN_MENU_ITEMS.filter((item) => item.scope !== 'school');
+    if (isSuperAdmin) {
+      return ADMIN_MENU_ITEMS.filter((item) => item.scope !== 'school')
+        .map((item) => (item.submenu ? { ...item, submenu: item.submenu.filter((sub) => !sub.ownerOnly) } : item));
+    }
 
     // Resolve every label (top-level item or a submenu child) to its definition.
     const byLabel = new Map();
@@ -276,25 +292,36 @@ const AdminApp = () => {
       const resolved = group.items
         .map((label) => byLabel.get(label))
         .filter(Boolean)
-        .filter((it) => it.label !== 'Student Attendance' && it.path !== '/admin/attendance');
+        .filter((it) => it.label !== 'Student Attendance' && it.path !== '/admin/attendance')
+        .filter((it) => (teamAccess ? !it.ownerOnly && canOpenPath(it.path) : true));
       if (!resolved.length) return;
       if (group.section) out.push({ heading: group.section });
       out.push(...resolved);
     });
     return out;
-  }, [isSuperAdmin]);
+  }, [isSuperAdmin, teamAccess, canOpenPath]);
 
   const adminUser = {
     id: adminProfile?._id || adminProfile?.id || adminProfile?.adminId || '',
     email: adminProfile?.email || '',
     name: adminProfile?.name || 'Admin User',
-    role: isSuperAdmin ? 'SUPER ADMIN' : 'School Admin',
+    role: isSuperAdmin ? 'SUPER ADMIN' : teamAccess ? (teamAccess.roleName || 'Team Member') : 'School Admin',
     avatar: adminProfile?.avatar || '',
     schoolName: adminProfile?.schoolName || '',
     schoolLogo: adminProfile?.schoolLogo || '',
     campusName: adminProfile?.campusName || '',
-    campusType: adminProfile?.campusType || ''
+    campusType: adminProfile?.campusType || '',
+    linkedTeacher: Boolean(teamAccess?.linkedTeacher),
+    teamMember: Boolean(teamAccess),
+    permissions: teamAccess?.permissions || null,
   };
+
+  // Guard: team members typing a URL for a module outside their role.
+  const blockedForTeam = Boolean(teamAccess) && location.pathname.startsWith('/admin/')
+    && !canOpenPath(location.pathname.replace(/\/+$/, ''));
+  useEffect(() => {
+    if (blockedForTeam) toast.error('Your role does not have access to that page');
+  }, [blockedForTeam]);
 
   // Guard: redirect school admins away from super-admin-only routes
   const SuperAdminOnly = ({ children }) =>
@@ -327,9 +354,10 @@ const AdminApp = () => {
             </div>
           }
         >
+        {blockedForTeam ? <Navigate to="/admin/dashboard" replace /> : (
         <Routes>
           <Route index element={<Navigate to="/admin/dashboard" replace />} />
-          <Route path="dashboard" element={<Dashboard setShowAdminHeader={setShowAdminHeader} />} />
+          <Route path="dashboard" element={<Dashboard setShowAdminHeader={setShowAdminHeader} teamAccess={teamAccess} />} />
           <Route path="analytics" element={<Analytics setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="activity-log" element={<ActivityLog setShowAdminHeader={setShowAdminHeader} adminUser={adminUser} />} />
 
@@ -341,17 +369,18 @@ const AdminApp = () => {
 
           <Route path="teachers" element={<Teachers setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="teacher-feedback" element={<TeacherFeedbackOverview setShowAdminHeader={setShowAdminHeader} />} />
-          <Route path="students" element={<Students setShowAdminHeader={setShowAdminHeader} />} />
+          <Route path="students" element={<Students setShowAdminHeader={setShowAdminHeader} teamAccess={teamAccess} />} />
           <Route path="wellbeing" element={<Wellbeing setShowAdminHeader={setShowAdminHeader} />} />
           {/* Canonical route is /routines; /routine redirects to it */}
           <Route path="routine" element={<Navigate to="/admin/routines" replace />} />
           <Route path="routines" element={<Routines setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="floor-rooms" element={<FloorRoomManagement setShowAdminHeader={setShowAdminHeader} />} />
-          <Route path="parents" element={<ParentsManagement setShowAdminHeader={setShowAdminHeader} />} />
+          <Route path="parents" element={<ParentsManagement setShowAdminHeader={setShowAdminHeader} teamAccess={teamAccess} />} />
           <Route path="academics" element={<AcademicSetup setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="subjects" element={<SubjectManagement setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="examination" element={<ExaminationManagement setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="admit-cards" element={<AdmitCards setShowAdminHeader={setShowAdminHeader} />} />
+          <Route path="exam-attendance" element={<ExamAttendance />} />
           {/* Lesson Plan is managed by teachers — hidden from the admin portal */}
           <Route path="lesson-plans" element={<Navigate to="/admin/dashboard" replace />} />
           <Route path="result" element={<Result setShowAdminHeader={setShowAdminHeader} />} />
@@ -370,8 +399,12 @@ const AdminApp = () => {
           <Route path="notices/view" element={<NoticeManagement setShowAdminHeader={setShowAdminHeader} viewMode="view" />} />
           <Route path="notices/view/:noticeId" element={<NoticeDetail setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="holidays" element={<HolidayList setShowAdminHeader={setShowAdminHeader} />} />
+          <Route path="admissions" element={<Admissions setShowAdminHeader={setShowAdminHeader} />} />
+          <Route path="admissions/list" element={<AdmissionStatusList setShowAdminHeader={setShowAdminHeader} />} />
+          <Route path="roles-access" element={teamAccess || isSuperAdmin ? <Navigate to="/admin/dashboard" replace /> : <RolesAccess setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="community-wall" element={<CommunityWall role="admin" />} />
           <Route path="settings" element={<AdminSettings setShowAdminHeader={setShowAdminHeader} onSettingsUpdated={handleSettingsUpdated} />} />
+          <Route path="settings/attendance" element={<AttendanceSettingsPage setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="settings/payment-gateway" element={<PaymentGatewaySettings setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="promotion" element={<StudentPromotion setShowAdminHeader={setShowAdminHeader} />} />
           <Route path="left-students" element={<LeftStudents setShowAdminHeader={setShowAdminHeader} />} />
@@ -379,6 +412,7 @@ const AdminApp = () => {
           {/* 404 catch-all — redirect unknown /admin/* paths to dashboard */}
           <Route path="*" element={<Navigate to="/admin/dashboard" replace />} />
         </Routes>
+        )}
         </Suspense>
       </AdminLayout>
     </AdminErrorBoundary>

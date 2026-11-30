@@ -4,7 +4,7 @@
  * or duplication is prohibited without prior written permission.
  */
 
-import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Component, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Routes, Route, NavLink, Outlet, useLocation, useNavigate, useParams, Navigate } from 'react-router-dom';
 import { AnimatePresence, motion as Motion } from 'framer-motion';
 import {
@@ -42,54 +42,75 @@ import {
   ArrowRight,
   CheckCircle2,
   Search,
+  QrCode,
+  Heart,
+  Smile,
+  NotebookPen,
+  Lightbulb,
+  Target,
+  Contact,
+  Award,
 } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { useTenant } from '../context/TenantContext';
 
-import TeacherExamDutyList from './TeacherExamDutyList';
-import HealthUpdatesAdvanced from './HealthUpdatesAdvanced';
-import ParentMeetings from './ParentMeetings';
-import AssignmentPortal from './AssignmentPortal';
-import AttendanceManagement from './AttendanceManagement';
-import ClassAttendanceOverview from './ClassAttendanceOverview';
+const TeacherExamDutyList = lazy(() => import('./TeacherExamDutyList'));
+const TeacherExamScanner = lazy(() => import('./TeacherExamScanner'));
+const HealthUpdatesAdvanced = lazy(() => import('./HealthUpdatesAdvanced'));
+const ParentMeetings = lazy(() => import('./ParentMeetings'));
+const AssignmentPortal = lazy(() => import('./AssignmentPortal'));
+const AttendanceManagement = lazy(() => import('./AttendanceManagement'));
+const StudentDirectory = lazy(() => import('./StudentDirectory'));
+const ClassAttendanceOverview = lazy(() => import('./ClassAttendanceOverview'));
 import TeacherDashboard from './TeacherDashboard';
-import SmartTeachingLessonPlanner from './SmartTeachingLessonPlanner';
-import LessonPlannerWizard from './components/LessonPlannerWizard';
-import TeacherChat from './TeacherChat';
-import StudentAnalyticsPortal from './StudentAnalyticsPortal';
-import AILearningPath from './AILearningPath';
-import TestTeacherPortal from './TestTeacherPortal';
-import AIPoweredTeaching from './AIPoweredTeaching';
-import VideoUnderstandingTool from './VideoUnderstandingTool';
-import GenerateAIPathPortal from './GenerateAIPathPortal';
-import TeacherAIToolsPanel from './TeacherAIToolsPanel';
-import MyWorkPortal from './MyWorkPortal';
-import ClassRoutine from './ClassRoutine';
-import StudentObservationOverview from './StudentObservationOverview';
-import ClassNotes from './ClassNotes';
-import PracticeQuestions from './PracticeQuestions';
-import PracticePapersPortal from './components/PracticePapersPortal';
-import LanguagePracticeManager from './LanguagePracticeManager';
-import TeacherFeedbackPortal from './TeacherFeedbackPortal';
-import ExcuseLetters from './ExcuseLetters';
-import ExamResultPortal from './ExamResultPortal';
-import LongAnswerAssessment from './LongAnswerAssessment';
-import LiveExamMonitor from './LiveExamMonitor';
-import HolidayList from './HolidayList';
-import TeacherAchievements from './TeacherAchievements';
-import TeacherAlcove from './TeacherAlcove';
-import TryoutManagement from '../components/TryoutManagement';
+const SmartTeachingLessonPlanner = lazy(() => import('./SmartTeachingLessonPlanner'));
+const LessonPlannerWizard = lazy(() => import('./components/LessonPlannerWizard'));
+const TeacherChat = lazy(() => import('./TeacherChat'));
+const StudentAnalyticsPortal = lazy(() => import('./StudentAnalyticsPortal'));
+const AILearningPath = lazy(() => import('./AILearningPath'));
+const TestTeacherPortal = lazy(() => import('./TestTeacherPortal'));
+const AIPoweredTeaching = lazy(() => import('./AIPoweredTeaching'));
+const VideoUnderstandingTool = lazy(() => import('./VideoUnderstandingTool'));
+const GenerateAIPathPortal = lazy(() => import('./GenerateAIPathPortal'));
+const TeacherAIToolsPanel = lazy(() => import('./TeacherAIToolsPanel'));
+const MyWorkPortal = lazy(() => import('./MyWorkPortal'));
+const ClassRoutine = lazy(() => import('./ClassRoutine'));
+const StudentObservationOverview = lazy(() => import('./StudentObservationOverview'));
+const ClassNotes = lazy(() => import('./ClassNotes'));
+const PracticeQuestions = lazy(() => import('./PracticeQuestions'));
+const PracticePapersPortal = lazy(() => import('./components/PracticePapersPortal'));
+const LanguagePracticeManager = lazy(() => import('./LanguagePracticeManager'));
+const TeacherFeedbackPortal = lazy(() => import('./TeacherFeedbackPortal'));
+const ExcuseLetters = lazy(() => import('./ExcuseLetters'));
+const ExamResultPortal = lazy(() => import('./ExamResultPortal'));
+const LongAnswerAssessment = lazy(() => import('./LongAnswerAssessment'));
+const LiveExamMonitor = lazy(() => import('./LiveExamMonitor'));
+const HolidayList = lazy(() => import('./HolidayList'));
+const TeacherAchievements = lazy(() => import('./TeacherAchievements'));
+const TeacherAlcove = lazy(() => import('./TeacherAlcove'));
+const TryoutManagement = lazy(() => import('../components/TryoutManagement'));
 import { useDesktopNotificationBridge } from '../hooks/useDesktopNotificationBridge';
+import { readCachedNotifications as readCachedBell, writeCachedNotifications as writeCachedBell } from '../utils/notificationCache';
 import useCommunityWallUnread, { subscribeSocketEvent } from '../hooks/useCommunityWallUnread';
 import usePortalChatNotifier from '../hooks/usePortalChatNotifier';
 import DesktopNotificationPermissionModal from '../components/DesktopNotificationPermissionModal';
 import NotificationPopover from '../components/NotificationPopover';
 import ExamRoutineTable from '../components/ExamRoutineTable';
 import { AUTH_NOTICE, apiFetch, logoutAndRedirect, switchAccount } from '../utils/authSession';
-import { notificationId, readModuleSeenState, writeModuleSeenState } from '../utils/moduleNotificationUtils';
+import { notificationId, readModuleSeenState, writeModuleSeenState, fetchServerSeenState, mergeSeenStates, announceNotificationsChanged, NOTIFICATIONS_CHANGED_EVENT, NOTIFICATIONS_READ_ALL_EVENT } from '../utils/moduleNotificationUtils';
 
 const PORTAL_BASE = '/teacher';
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/$/, '');
+
+// Sidebar sections (admin-portal style headings). Items not listed fall into "More".
+const SIDEBAR_SECTIONS = [
+  { heading: 'Main', labels: ['Dashboard', 'Classes & Work'] },
+  { heading: 'Schedule', labels: ['Calendar', 'Timetable'] },
+  { heading: 'Examinations', labels: ['Exam Duty', 'Scan Exam QR'] },
+  { heading: 'Teaching', labels: ['Community Wall'] },
+  { heading: 'Communication', labels: ['PTM', 'Chat', 'Student Feedback', 'Excuse Letters'] },
+  { heading: 'Account', labels: ['Profile & Work'] },
+];
 
 const portalNavigation = [
   { icon: Home, label: 'Dashboard', path: `${PORTAL_BASE}/dashboard` },
@@ -99,8 +120,8 @@ const portalNavigation = [
   // Notifications live in the header bell; no sidebar entry.
   // { icon: Bell, label: 'Notifications', path: `${PORTAL_BASE}/notifications` },
   { icon: ClipboardCheck, label: 'Exam Duty', path: `${PORTAL_BASE}/exam-duty` },
+  { icon: QrCode, label: 'Scan Exam QR', path: `${PORTAL_BASE}/exam-scan` },
   { icon: Library, label: 'Community Wall', path: `${PORTAL_BASE}/community-wall` },
-  { icon: Brain, label: 'Lesson Plan', path: `${PORTAL_BASE}/lesson-plan` },
   //{ icon: Brain, label: 'AI Tools', path: `${PORTAL_BASE}/ai-tools` },
   //{ icon: Activity, label: 'Live Monitor', path: `${PORTAL_BASE}/live-monitor` },
   { icon: CalendarCheck, label: 'PTM', path: `${PORTAL_BASE}/ptm` },
@@ -114,7 +135,7 @@ const mobileNavigation = [
   { icon: Home, label: 'Dashboard', path: `${PORTAL_BASE}/dashboard` },
   { icon: Users, label: 'Classes', path: `${PORTAL_BASE}/classes` },
   { icon: Clock, label: 'Timetable', path: `${PORTAL_BASE}/timetable` },
-  { icon: Sparkles, label: 'AI Copilot', path: `${PORTAL_BASE}/lesson-plan` },
+  { icon: Sparkles, label: 'Lesson Plan', path: `${PORTAL_BASE}/classes/current/lesson-plan` },
   { icon: CircleUser, label: 'Profile', action: 'profile' },
 ];
 
@@ -205,6 +226,7 @@ const resolveTeacherNotificationPath = (notification) => {
   const message = String(notification?.message || '').toLowerCase();
   const type = String(notification?.type || notification?.typeLabel || '').toLowerCase();
   const blob = `${title} ${message} ${type}`;
+  if (String(notification?.typeLabel || '').toLowerCase() === 'complaint' || notification?.eventType === 'COMPLAINT_CREATED' || blob.includes('complaint')) return '/teacher/classes/current/communication/feedback?view=complaints';
   if (String(notification?.typeLabel || '').toLowerCase().startsWith('excuse_letter')) return '/teacher/classes/current/communication/excuse-letters';
   if (String(notification?.typeLabel || '').toLowerCase() === 'teacher_leave_reviewed') return '/teacher/settings?tab=leave';
   if (blob.includes('substitute') || blob.includes('attendance')) return '/teacher/attendance';
@@ -257,6 +279,7 @@ const teacherNotificationModuleKey = (notification) => {
   const entity = String(notification?.relatedEntity?.entityType || '').toLowerCase();
 
   if (TEACHER_NOTIFICATIONS_ONLY_TYPE_LABELS.has(typeLabel)) return 'notifications-only';
+  if (typeLabel === 'complaint' || notification?.eventType === 'COMPLAINT_CREATED') return 'feedback';
   if (typeLabel.includes('submission')) return 'assignments-evaluate';
   if (typeLabel.includes('assignment_created') || typeLabel.includes('assignment_published')) return 'assignments-manage';
   if (entity === 'assignment' || type === 'assignment' || (entity === 'result' && typeLabel.includes('assignment'))) return 'assignments';
@@ -490,15 +513,26 @@ const TeacherNotifications = () => {
         headers: { 'Content-Type': 'application/json', authorization: `Bearer ${token}` },
       }, navigate);
       if (!response.ok) throw new Error('Unable to mark notification as read');
+      announceNotificationsChanged();
     } catch (err) {
       setError(err.message || 'Unable to mark notification as read');
       await loadNotifications({ silent: true });
     }
   }, [loadNotifications, navigate]);
 
+  // Bell / other tabs changed read state → refresh this list.
+  useEffect(() => {
+    const onChanged = () => loadNotifications({ silent: true });
+    window.addEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
+  }, [loadNotifications]);
+
   const markAllRead = async () => {
     const token = localStorage.getItem('token');
     setNotifications((previous) => previous.map((item) => ({ ...item, isRead: true })));
+    // The header bell also clears its extra items (ungraded submissions,
+    // Community Wall) and saves that to the server for other devices.
+    try { window.dispatchEvent(new Event(NOTIFICATIONS_READ_ALL_EVENT)); } catch { /* ignore */ }
     try {
       const response = await apiFetch(`${API_BASE}/api/notifications/user/read-all?kind=${view}`, {
         method: 'POST',
@@ -1081,68 +1115,137 @@ const CW_TABS = [
     ],
   },
   {
+    id: 'lesson-plan',
+    label: 'Lesson Plan',
+    description: 'Build, preview and publish lesson plans for this class',
+    icon: Brain,
+    ownPaths: (rel) => rel === 'lesson-plan' || rel.startsWith('lesson-plan/'),
+    firstPath: 'lesson-plan',
+    subTabs: [],
+  },
+  {
     id: 'students',
     label: 'Students',
     description: 'Manage and track student related activities',
     icon: Users,
     ownPaths: (rel) =>
       rel === 'students' ||
-      rel.startsWith('students/health') ||
+      rel.startsWith('students/directory') ||
       rel.startsWith('students/attendance') ||
       rel.startsWith('students/achievements') ||
       rel.startsWith('assignments') ||
       rel === 'reports' ||
       rel.startsWith('assessments'),
-    firstPath: 'students/health-records',
+    firstPath: 'students/directory',
     subTabs: [
-      { label: 'Student Health Records', path: 'students/health-records', notificationKey: 'health' },
+      { label: 'Student Directory', path: 'students/directory' },
       { label: 'Attendance', path: 'students/attendance', notificationKey: 'attendance' },
       { label: 'Assignments', path: 'assignments/manage', notificationKey: 'assignments' },
-      // { label: 'Evaluate Submissions', path: 'assignments/evaluate', notificationKey: 'assignments-evaluate' },
       { label: 'Achievements', path: 'students/achievements', notificationKey: 'achievements' },
-      { label: 'Exam', path: 'assessments/exam', notificationKey: 'assessments' },
+      { label: 'Exams & Results', path: 'assessments/exam', notificationKey: 'assessments' },
     ],
   },
   {
     id: 'observations',
     label: 'Observations',
-    description: 'Observe student wellbeing and behaviour',
+    description: 'Student health records',
     icon: Eye,
-    ownPaths: (rel) =>
-      rel.startsWith('students/observations') ||
-      rel.includes('ai-learning'),
-    firstPath: 'students/observations',
+    ownPaths: (rel) => rel.startsWith('observations/') || rel.startsWith('students/health'),
+    firstPath: 'students/health-records',
     subTabs: [
-      { label: 'Emotional Wellbeing', path: 'students/observations' },
+      { label: 'Student Health Records', path: 'students/health-records', notificationKey: 'health' },
+    ],
+  },
+  {
+    id: 'wellbeing',
+    label: 'Emotional Wellbeing',
+    description: 'Check-ins, mood and wellbeing of the class',
+    icon: Heart,
+    ownPaths: (rel) => rel.startsWith('wellbeing/') || rel.startsWith('students/observations'),
+    firstPath: 'wellbeing/overview',
+    subTabs: [
+      { label: 'Wellbeing Overview', path: 'wellbeing/overview' },
+      { label: 'Emotional Check-ins', path: 'wellbeing/check-ins' },
+      { label: 'Mood Tracking', path: 'wellbeing/mood' },
+      { label: 'Wellbeing Observations', path: 'wellbeing/observations' },
     ],
   },
   {
     id: 'ai',
-    label: 'AI',
-    description: 'AI assistant and teaching tools',
-    icon: BarChart3,
+    label: 'AI Assistant',
+    description: 'AI insights and recommendations for this class',
+    icon: Sparkles,
     ownPaths: (rel) =>
+      rel.startsWith('ai/') ||
       rel === 'teaching' ||
-      rel.startsWith('teaching/ai') ||
-      rel.startsWith('teaching/lesson-planner') ||
-      rel.startsWith('teaching/class-notes') ||
-      rel.startsWith('teaching/practice') ||
-      rel.startsWith('teaching/study'),
-    firstPath: 'teaching/ai-assistant',
-    subTabs: [],
+      rel.startsWith('teaching/') ||
+      rel.startsWith('students/analytics') ||
+      rel.includes('ai-learning'),
+    firstPath: 'ai/insights',
+    subTabs: [
+      { label: 'AI Class Insights', path: 'ai/insights' },
+      { label: 'Student Performance Analysis', path: 'ai/performance' },
+      { label: 'Learning Gap Detection', path: 'ai/learning-gaps' },
+      { label: 'AI Recommendations', path: 'ai/recommendations' },
+    ],
   },
 ];
 
 const SUB_TAB_ICONS = {
   'overview/analytics': BarChart3,
   'overview/attendance': CalendarCheck,
+  'students/directory': Contact,
   'students/health-records': Activity,
   'students/attendance': CalendarCheck,
   'assignments/manage': FileText,
   'assignments/evaluate': ClipboardCheck,
-  'students/achievements': Sparkles,
+  'students/achievements': Award,
   'assessments/exam': GraduationCap,
-  'students/observations': Eye,
+  'observations/academic': BookOpen,
+  'observations/behavioural': Eye,
+  'observations/progress-notes': NotebookPen,
+  'wellbeing/overview': Heart,
+  'wellbeing/check-ins': Smile,
+  'wellbeing/mood': Activity,
+  'wellbeing/observations': Eye,
+  'ai/insights': Sparkles,
+  'ai/performance': BarChart3,
+  'ai/learning-gaps': Target,
+  'ai/recommendations': Lightbulb,
+};
+
+// Lesson Plan builder inside a class: opens on that class / section / subject.
+const ClassLessonPlan = () => {
+  const location = useLocation();
+  const { classId = 'current' } = useParams();
+  const picked = location.state?.classMongoId ? location.state : readRememberedClass();
+  const selection = picked?.classMongoId
+    ? { classId: picked.classMongoId, sectionId: picked.sectionMongoId || '', subjectName: picked.subjectName || '' }
+    : null;
+
+  // Fill the screen from where the card starts to the bottom of the window, so
+  // the chapter list and the preview scroll inside the card (not the page).
+  const boxRef = useRef(null);
+  useLayoutEffect(() => {
+    const fit = () => {
+      const el = boxRef.current;
+      if (!el) return;
+      const top = Math.max(0, el.getBoundingClientRect().top);
+      // keep clear of the phone/tablet bottom navigation bar
+      const bottomGap = window.innerWidth < 1024 ? 72 : 16;
+      el.style.height = `${Math.max(420, window.innerHeight - top - bottomGap)}px`;
+    };
+    fit();
+    const id = window.requestAnimationFrame(fit); // after the tabs/header settle
+    window.addEventListener('resize', fit);
+    return () => { window.cancelAnimationFrame(id); window.removeEventListener('resize', fit); };
+  }, []);
+
+  return (
+    <div ref={boxRef} className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      <AIPoweredTeaching key={`${classId}:${selection?.classId || ''}:${selection?.sectionId || ''}`} initialSelection={selection} />
+    </div>
+  );
 };
 
 const ClassWorkspace = ({ notifications = [], seenState = {} }) => {
@@ -1210,7 +1313,9 @@ const ClassWorkspace = ({ notifications = [], seenState = {} }) => {
             sectionName: sn,
             classMongoId: primary?.classId?._id || primary?.classId?.id || '',
             sectionMongoId: primary?.sectionId?._id || primary?.sectionId?.id || '',
-            subjectName: primary?.subjectId?.name || primary?.subjectName || '',
+            subjectName: rememberedAllocation
+              ? remembered.subjectName
+              : primary?.subjectId?.name || primary?.subjectName || '',
           },
         });
       } catch {
@@ -1275,22 +1380,27 @@ const ClassWorkspace = ({ notifications = [], seenState = {} }) => {
           setSectionName(sn);
           // Any direct navigation into a real class-section (not just the
           // "Classes & Work" picker) keeps "current" in sync with it too.
+          const remembered = readRememberedClass();
           rememberCurrentClass({
             slug: classId,
             className: cn,
             sectionName: sn,
             classMongoId: alloc?.classId?._id || alloc?.classId?.id || '',
             sectionMongoId: alloc?.sectionId?._id || alloc?.sectionId?.id || '',
-            subjectName: alloc?.subjectId?.name || alloc?.subjectName || '',
+            subjectName: location.state?.subjectName
+              ?? (remembered?.slug === classId ? remembered.subjectName : ''),
           });
         }
       } catch { /* keep fallback */ }
     };
     load();
     return () => { cancelled = true; };
-  }, [classId, location.state?.classMongoId, location.state?.className, location.state?.sectionMongoId, location.state?.sectionName]);
+  }, [classId, location.state?.classMongoId, location.state?.className, location.state?.sectionMongoId, location.state?.sectionName, location.state?.subjectName]);
 
   // ── Active tab ────────────────────────────────────────────
+  const rememberedSelection = readRememberedClass();
+  const selectedSubjectName = location.state?.subjectName
+    ?? (rememberedSelection?.slug === classId ? rememberedSelection.subjectName : '');
   const rel = location.pathname.replace(basePath, '').replace(/^\//, '');
   const activeTab = useMemo(() => CW_TABS.find((t) => t.ownPaths(rel)) ?? CW_TABS[0], [rel]);
   const [hoverTabId, setHoverTabId] = useState(null);
@@ -1312,6 +1422,16 @@ const ClassWorkspace = ({ notifications = [], seenState = {} }) => {
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
   }, [activeTab.id]);
+  // Keep the submenu card inside the workspace (it would otherwise slide under the
+  // sidebar for the first tab); the caret still points at the hovered tab.
+  const subPanelRef = useRef(null);
+  const [panelBox, setPanelBox] = useState({ w: 0, wrapW: 0 });
+  useLayoutEffect(() => {
+    const el = subPanelRef.current;
+    const wrap = menuWrapRef.current;
+    if (!el || !wrap) return;
+    setPanelBox({ w: el.offsetWidth, wrapW: wrap.clientWidth });
+  }, [hoverTabId]);
   const openSubmenu = (tabId, el) => {
     setHoverTabId(tabId);
     const wrap = menuWrapRef.current?.getBoundingClientRect();
@@ -1320,7 +1440,12 @@ const ClassWorkspace = ({ notifications = [], seenState = {} }) => {
   };
   // Hovering a main tab previews its children; otherwise the active tab's children show.
   const hoverTab = CW_TABS.find((t) => t.id === hoverTabId);
-  const panelTab = hoverTab && hoverTab.subTabs.length > 0 ? hoverTab : null;
+  // The active tab's children are always shown as a second row; hovering another tab previews its children.
+  const hoverHasSubs = Boolean(hoverTab && hoverTab.subTabs.length > 0);
+  const anchorX = caretX ?? panelBox.wrapW / 2;
+  const panelLeft = Math.max(0, Math.min(anchorX - panelBox.w / 2, panelBox.wrapW - panelBox.w));
+  const caretInPanel = Math.max(24, Math.min(anchorX - panelLeft, panelBox.w - 24));
+  const panelTab = hoverHasSubs ? hoverTab : null;
   const hasSubTabs = Boolean(panelTab);
   const activeSub = activeTab.subTabs.find((sub) => rel === sub.path || rel.startsWith(`${sub.path}/`));
 
@@ -1338,7 +1463,7 @@ const ClassWorkspace = ({ notifications = [], seenState = {} }) => {
   ) : null);
 
   return (
-    <div className={`mx-auto max-w-[1240px] space-y-3 ${rel === 'overview/analytics' ? 'p-3 sm:p-5 lg:p-6' : ''}`}>
+    <div className={`mx-auto max-w-[1240px] space-y-3 ${rel === 'overview/analytics' ? 'pb-3 sm:pb-5 lg:pb-6' : ''}`}>
 
       {/* ── Header: back · title · switch class · date ── */}
       <div className="flex flex-wrap items-center gap-3">
@@ -1413,20 +1538,22 @@ const ClassWorkspace = ({ notifications = [], seenState = {} }) => {
         </div>
       </div>
 
-      {/* ── Sub-tab bar ── */}
+      {/* ── Sub-tab bar (reserved row when the active tab has children) ── */}
+      <div className="relative" style={{ height: 0 }}>
       {hasSubTabs && (
         <Motion.div
           key="cw-submenu"
-          initial={{ opacity: 0, y: -6, left: caretX ?? '50%' }}
-          animate={{ opacity: 1, y: 0, left: caretX ?? '50%' }}
+          ref={subPanelRef}
+          initial={{ opacity: 0, y: -6, left: panelLeft }}
+          animate={{ opacity: 1, y: 0, left: panelLeft }}
           transition={{ duration: 0.18, ease: 'easeOut', left: { type: 'spring', stiffness: 420, damping: 34 } }}
-          style={{ x: '-50%' }}
-          className="absolute top-full z-30 w-max max-w-[calc(100vw-2rem)] pt-3"
+          className="absolute top-0 z-30 w-max max-w-full pt-3"
         >
           {/* Card is centred under the hovered tab, so the caret always sits on it. */}
           <span
             aria-hidden="true"
-            className="absolute left-1/2 top-[5px] z-10 h-3.5 w-3.5 -translate-x-1/2 rotate-45 border-l border-t border-slate-200 bg-white"
+            style={{ left: caretInPanel }}
+            className="absolute top-[5px] z-10 h-3.5 w-3.5 -translate-x-1/2 rotate-45 border-l border-t border-slate-200 bg-white"
           />
           <div className="relative w-fit max-w-full rounded-full border border-slate-200 bg-white p-1.5 shadow-[0_10px_30px_-12px_rgba(15,23,42,0.15)]">
             <div className="flex items-stretch overflow-x-auto">
@@ -1459,6 +1586,7 @@ const ClassWorkspace = ({ notifications = [], seenState = {} }) => {
         </Motion.div>
       )}
       </div>
+      </div>
 
       {/* Child route */}
       {/* Content hangs off the active tab: the caret overlaps the page card's top border. */}
@@ -1472,7 +1600,7 @@ const ClassWorkspace = ({ notifications = [], seenState = {} }) => {
             className="pointer-events-none absolute -top-[6px] z-10 h-3.5 w-3.5 -translate-x-1/2 rotate-45 border-l border-t border-slate-200 bg-white"
           />
         )}
-        <Outlet context={{ className, sectionName }} />
+        <Outlet context={{ className, sectionName, subjectName: selectedSubjectName }} />
       </div>
 
     </div>
@@ -1526,7 +1654,7 @@ const TEACHER_SEARCH_TARGETS = [
   { label: 'Parent Meetings', hint: 'Current class · Communication', path: buildClassPath('current', 'communication/parent-meetings') },
 ];
 
-const TeacherModuleSearch = () => {
+const TeacherModuleSearch = ({ autoFocus = false, onDone } = {}) => {
   const navigate = useNavigate();
   const inputRef = useRef(null);
   const [query, setQuery] = useState('');
@@ -1558,13 +1686,14 @@ const TeacherModuleSearch = () => {
     setQuery(''); setOpen(false); setActiveIndex(-1);
     inputRef.current?.blur();
     navigate(item.path);
+    onDone?.();
   };
 
   const onKeyDown = (e) => {
     if (!suggestions.length) return;
     if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIndex((i) => (i + 1) % suggestions.length); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIndex((i) => (i <= 0 ? suggestions.length - 1 : i - 1)); }
-    else if (e.key === 'Escape') { setOpen(false); inputRef.current?.blur(); }
+    else if (e.key === 'Escape') { setOpen(false); inputRef.current?.blur(); onDone?.(); }
   };
 
   return (
@@ -1576,6 +1705,7 @@ const TeacherModuleSearch = () => {
         <Search className="h-4 w-4 shrink-0 text-slate-400" strokeWidth={2} />
         <input
           ref={inputRef}
+          autoFocus={autoFocus}
           type="text"
           value={query}
           placeholder="Search modules…"
@@ -1643,6 +1773,7 @@ const HeaderClock = () => {
 
 const TeacherPortalShell = () => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // Chat needs the width: collapse the main sidebar while it's open, restore it after.
   const sidebarBeforeChatRef = useRef(null);
@@ -1672,6 +1803,13 @@ const TeacherPortalShell = () => {
     }
   }, [isChatRoute]);
   const isDashboardRoute = location.pathname === '/teacher/dashboard' || location.pathname === '/teacher';
+  // Class Lesson Plan builder is a focused workspace — no portal top header.
+  const isClassLessonPlanRoute = /^\/teacher\/classes\/[^/]+\/lesson-plan\/?$/.test(location.pathname);
+  const isClassesListRoute = /^\/teacher\/classes\/?$/.test(location.pathname);
+  // Inside a class workspace (/teacher/classes/:id/...) the workspace has its own header.
+  const isClassWorkspaceRoute = /^\/teacher\/classes\/[^/]+\/(?!communication)/.test(location.pathname);
+  const isCommunityWallRoute = /^\/teacher\/community-wall\/?$/.test(location.pathname);
+  const hideTopHeader = isClassLessonPlanRoute || isClassesListRoute || isClassWorkspaceRoute || isCommunityWallRoute;
   const isSmartPlannerRoute = location.pathname.includes('/teaching/lesson-planner') || location.pathname === '/teacher/lesson-plan';
   const isAttendanceRoute = location.pathname.includes('/students/attendance') || location.pathname.includes('/overview/attendance');
   // Class picker is a fixed, non-scrolling full-bleed screen.
@@ -1733,13 +1871,33 @@ const TeacherPortalShell = () => {
   const [teacherProfile, setTeacherProfile] = useState({ name: '', profilePic: '', department: '' });
   const [profileOpen, setProfileOpen] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
-  const [notifications, setNotifications] = useState([]);
+  // Seed from the client cache so the bell opens instantly; polling refreshes it.
+  const [notifications, setNotifications] = useState(() => readCachedBell('teacher-bell') || []);
+  const hasNotifsRef = useRef(notifications.length > 0);
   const [assignmentSubmissionNotifications, setAssignmentSubmissionNotifications] = useState([]);
   const [notifLoading, setNotifLoading] = useState(false);
   const [notifError, setNotifError] = useState('');
   const [moduleSeenState, setModuleSeenState] = useState(() => readModuleSeenState('teacher'));
+  // Pick up "read" markers saved from the teacher's other devices.
+  useEffect(() => {
+    let cancelled = false;
+    const pull = async () => {
+      const server = await fetchServerSeenState('teacher');
+      if (cancelled || !server) return;
+      setModuleSeenState((prev) => {
+        const merged = mergeSeenStates(prev, server);
+        try { localStorage.setItem('moduleNotificationsSeen:teacher', JSON.stringify(merged)); } catch { /* ignore */ }
+        return merged;
+      });
+    };
+    pull();
+    const onVisible = () => { if (document.visibilityState === 'visible') pull(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { cancelled = true; document.removeEventListener('visibilitychange', onVisible); };
+  }, []);
   const profileRef = useRef(null);
   const notificationsRef = useRef(null);
+  const mobileNotificationsRef = useRef(null);
   const mobileProfileMenuRef = useRef(null);
 
   // Fetch teacher profile
@@ -1777,6 +1935,32 @@ const TeacherPortalShell = () => {
       .catch(() => {});
   }, []);
 
+  // Teachers given admin-panel access in Roles & Access can switch to it.
+  const [adminAccess, setAdminAccess] = useState(null); // { roleName }
+  useEffect(() => {
+    const token = localStorage.getItem('token');
+    if (!token) return;
+    fetch(`${import.meta.env.VITE_API_URL}/api/teacher/auth/admin-access`, {
+      headers: { authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : {}))
+      .then((data) => setAdminAccess(data?.hasAdminAccess ? { roleName: data.roleName || '' } : null))
+      .catch(() => {});
+  }, []);
+
+  const handleSwitchToAdmin = async () => {
+    if (switchingAccount) return;
+    setSwitchingAccount(true);
+    setProfileOpen(false);
+    setShowMobileProfileMenu(false);
+    try {
+      await switchAccount({ endpoint: '/api/teacher/auth/switch-to-admin', redirectTo: '/admin/dashboard' });
+    } catch (err) {
+      setSwitchingAccount(false);
+      window.alert(err.message);
+    }
+  };
+
   const handleSwitchToPrincipal = async () => {
     if (switchingAccount) return;
     setSwitchingAccount(true);
@@ -1796,7 +1980,10 @@ const TeacherPortalShell = () => {
       if (profileRef.current && !profileRef.current.contains(e.target)) {
         setProfileOpen(false);
       }
-      if (notificationsRef.current && !notificationsRef.current.contains(e.target)) {
+      // Desktop and mobile headers each have a bell; a click inside either (incl. its scrollbar) is "inside".
+      const insideNotifications = [notificationsRef.current, mobileNotificationsRef.current]
+        .some((el) => el && el.contains(e.target));
+      if (!insideNotifications) {
         setShowNotifications(false);
       }
       if (mobileProfileMenuRef.current && !mobileProfileMenuRef.current.contains(e.target)) {
@@ -1872,7 +2059,7 @@ const TeacherPortalShell = () => {
       setAssignmentSubmissionNotifications([]);
       return;
     }
-    setNotifLoading(true);
+    if (!hasNotifsRef.current) setNotifLoading(true);
     setNotifError('');
     try {
       const res = await apiFetch(`${API_BASE}/api/notifications/user?kind=notification`, {
@@ -1886,11 +2073,12 @@ const TeacherPortalShell = () => {
       const data = await res.json().catch(() => []);
       if (!res.ok) throw new Error(data?.error || 'Failed to load notifications');
       const all = Array.isArray(data) ? data : [];
-      setNotifications(
-        all
-          .sort((a, b) => new Date(b?.createdAt || 0) - new Date(a?.createdAt || 0))
-          .slice(0, 20)
-      );
+      const latest = all
+        .sort((a, b) => new Date(b?.createdAt || 0) - new Date(a?.createdAt || 0))
+        .slice(0, 20);
+      setNotifications(latest);
+      hasNotifsRef.current = latest.length > 0;
+      writeCachedBell(latest, 'teacher-bell');
       try {
         const submissionsResponse = await apiFetch(`${API_BASE}/api/assignment/teacher/submissions`, {
           cache: 'no-store',
@@ -1909,8 +2097,8 @@ const TeacherPortalShell = () => {
         // The main notification feed remains usable if the assignment feed is unavailable.
       }
     } catch (err) {
-      setNotifError(err.message || 'Failed to load notifications');
-      setNotifications([]);
+      // Keep the cached list on a transient failure; only surface the error when empty.
+      if (!hasNotifsRef.current) setNotifError(err.message || 'Failed to load notifications');
     } finally {
       setNotifLoading(false);
     }
@@ -2002,12 +2190,27 @@ const TeacherPortalShell = () => {
       }, navigate);
       if (!res.ok) throw new Error('Failed to mark all notifications as read');
       await fetchNotifs();
+      announceNotificationsChanged();
     } catch (err) {
       setNotifError(err.message || 'Failed to mark all as read');
       await fetchNotifs();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fetchNotifs, navigate, communityUnread.markAllSeen]);
+  }, [fetchNotifs, navigate, communityUnread.markAllSeen, assignmentSubmissionNotifications]);
+
+  // "Mark all as read" pressed on the Notifications page → clear the bell too.
+  const markAllReadRef = useRef(markAllRead);
+  markAllReadRef.current = markAllRead;
+  useEffect(() => {
+    const onReadAll = () => markAllReadRef.current();
+    const onChanged = () => fetchNotifs();
+    window.addEventListener(NOTIFICATIONS_READ_ALL_EVENT, onReadAll);
+    window.addEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
+    return () => {
+      window.removeEventListener(NOTIFICATIONS_READ_ALL_EVENT, onReadAll);
+      window.removeEventListener(NOTIFICATIONS_CHANGED_EVENT, onChanged);
+    };
+  }, [fetchNotifs]);
 
   const dismissHeaderNotification = useCallback(async (id) => {
     if (!id) return;
@@ -2075,6 +2278,56 @@ const TeacherPortalShell = () => {
   useEffect(() => {
     syncNotifications(notificationItems);
   }, [notificationItems, syncNotifications]);
+
+  const renderSidebarItem = (item) => {
+            const active = isItemActive(item.path);
+            const Icon = item.icon;
+            const notificationCount = getTeacherModuleNotificationCount(
+              notifications,
+              item.label === 'Notifications' ? 'notifications' : teacherNotificationModuleKeyForPath(item.path),
+              moduleSeenState,
+            ) + (item.path.endsWith('/community-wall') ? communityUnread.count : 0);
+            const badge = notificationCount > 0 && (
+              <span
+                data-testid={`teacher-module-notification-${teacherNotificationModuleKeyForPath(item.path)}`}
+                title={`${notificationCount} unread item${notificationCount === 1 ? '' : 's'} in ${item.label}`}
+                className={sidebarCollapsed
+                  ? 'absolute -right-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white'
+                  : 'flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white'}
+              >
+                {notificationCount > 99 ? '99+' : notificationCount}
+              </span>
+            );
+            return (
+              <NavLink
+                key={item.path}
+                to={item.path}
+                title={sidebarCollapsed ? item.label : undefined}
+                aria-label={item.label}
+                onClick={() => { if (window.innerWidth < 1024) setSidebarOpen(false); }}
+                className={`group relative flex items-center gap-3 rounded-xl px-3 py-2.5 transition-colors duration-150 ${sidebarCollapsed ? 'lg:justify-center' : ''} ${active ? 'text-yellow-700' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
+              >
+                {active && (
+                  <Motion.div
+                    layoutId="teacher-sidebar-active-pill"
+                    className="absolute inset-0 rounded-full bg-yellow-50"
+                    transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+                  />
+                )}
+                <span className="relative z-10 shrink-0">
+                  <Icon
+                    size={22}
+                    className={`rounded-full p-1 transition-colors ${active ? 'bg-yellow-500 text-white' : 'bg-gray-100 text-gray-400 group-hover:text-yellow-500'}`}
+                  />
+                  {sidebarCollapsed && <span className="hidden lg:contents">{badge}</span>}
+                </span>
+                <span className={`relative z-10 flex flex-1 items-center gap-2 truncate text-sm ${sidebarCollapsed ? 'lg:hidden' : ''} ${active ? 'font-bold' : 'font-semibold'}`}>
+                  {item.label}
+                  {!sidebarCollapsed && badge}
+                </span>
+              </NavLink>
+            );
+  };
 
   return (
     <>
@@ -2166,55 +2419,20 @@ const TeacherPortalShell = () => {
 
           {/* ── Navigation ── */}
           <nav className="teacher-sidebar-nav min-h-0 flex-1 space-y-0.5 overflow-y-auto overflow-x-hidden overscroll-contain px-2 py-3">
-            {portalNavigation.map((item) => {
-              const active = isItemActive(item.path);
-              const Icon = item.icon;
-              const notificationCount = getTeacherModuleNotificationCount(
-                notifications,
-                item.label === 'Notifications' ? 'notifications' : teacherNotificationModuleKeyForPath(item.path),
-                moduleSeenState,
-              ) + (item.path.endsWith('/community-wall') ? communityUnread.count : 0);
-              const badge = notificationCount > 0 && (
-                <span
-                  data-testid={`teacher-module-notification-${teacherNotificationModuleKeyForPath(item.path)}`}
-                  title={`${notificationCount} unread item${notificationCount === 1 ? '' : 's'} in ${item.label}`}
-                  className={sidebarCollapsed
-                    ? 'absolute -right-1.5 -top-1.5 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold text-white'
-                    : 'flex h-5 min-w-[1.25rem] items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white'}
-                >
-                  {notificationCount > 99 ? '99+' : notificationCount}
-                </span>
-              );
-              return (
-                <NavLink
-                  key={item.path}
-                  to={item.path}
-                  title={sidebarCollapsed ? item.label : undefined}
-                  aria-label={item.label}
-                  onClick={() => { if (window.innerWidth < 1024) setSidebarOpen(false); }}
-                  className={`group relative flex items-center gap-3 rounded-xl px-3 py-2.5 transition-colors duration-150 ${sidebarCollapsed ? 'lg:justify-center' : ''} ${active ? 'text-yellow-700' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}`}
-                >
-                  {active && (
-                    <Motion.div
-                      layoutId="teacher-sidebar-active-pill"
-                      className="absolute inset-0 rounded-full bg-yellow-50"
-                      transition={{ type: 'spring', stiffness: 400, damping: 32 }}
-                    />
-                  )}
-                  <span className="relative z-10 shrink-0">
-                    <Icon
-                      size={22}
-                      className={`rounded-full p-1 transition-colors ${active ? 'bg-yellow-500 text-white' : 'bg-gray-100 text-gray-400 group-hover:text-yellow-500'}`}
-                    />
-                    {sidebarCollapsed && <span className="hidden lg:contents">{badge}</span>}
-                  </span>
-                  <span className={`relative z-10 flex flex-1 items-center gap-2 truncate text-sm ${sidebarCollapsed ? 'lg:hidden' : ''} ${active ? 'font-bold' : 'font-semibold'}`}>
-                    {item.label}
-                    {!sidebarCollapsed && badge}
-                  </span>
-                </NavLink>
-              );
-            })}
+            {(() => {
+              const listed = new Set(SIDEBAR_SECTIONS.flatMap((sec) => sec.labels));
+              const sections = [
+                ...SIDEBAR_SECTIONS.map((sec) => ({ heading: sec.heading, items: sec.labels.map((l) => portalNavigation.find((n) => n.label === l)).filter(Boolean) })),
+                { heading: 'More', items: portalNavigation.filter((n) => !listed.has(n.label)) },
+              ].filter((sec) => sec.items.length);
+              return sections.flatMap((sec, secIdx) => [
+                <React.Fragment key={`sec-${sec.heading}`}>
+                  <p className={`select-none px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-gray-400 ${secIdx === 0 ? 'pt-1' : 'pt-4'} ${sidebarCollapsed ? 'lg:hidden' : ''}`}>{sec.heading}</p>
+                  {sidebarCollapsed && secIdx > 0 && <div className="mx-3 my-2 hidden border-t border-gray-100 lg:block" />}
+                </React.Fragment>,
+                ...sec.items.map(renderSidebarItem),
+              ]);
+            })()}
           </nav>
 
           {/* ── Footer: Logout ── */}
@@ -2240,7 +2458,7 @@ const TeacherPortalShell = () => {
 
         <div className="flex h-screen h-dvh max-h-screen max-h-dvh min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {/* Desktop header — same bar as the school admin portal */}
-          <header className="sticky top-0 z-30 hidden w-full lg:block">
+          <header className={`sticky top-0 z-30 hidden w-full ${hideTopHeader ? '' : 'lg:block'}`}>
             <div className="flex items-center gap-3 border border-white/70 bg-indigo-50 px-5 py-2 shadow-[0_16px_44px_-12px_rgba(15,23,42,0.10),0_4px_12px_rgba(15,23,42,0.04)]">
               {/* <div className="min-w-0 leading-tight">
                 <p className="truncate text-[15px] font-semibold text-slate-900">
@@ -2276,6 +2494,7 @@ const TeacherPortalShell = () => {
                         loading={notifLoading}
                         error={notifError}
                         onMarkAllRead={markAllRead}
+                        onMarkRead={(id) => markRead(id)}
                         onDismissNotification={dismissHeaderNotification}
                         formatTime={timeAgo}
                         onOpenNotification={async (notification) => {
@@ -2381,6 +2600,22 @@ const TeacherPortalShell = () => {
                             {switchingAccount ? 'Switching…' : 'Switch to Principal'}
                           </Motion.button>
                         )}
+                        {adminAccess && (
+                          <Motion.button
+                            type="button"
+                            role="menuitem"
+                            whileHover={{ y: -2 }}
+                            whileTap={{ scale: 0.97 }}
+                            disabled={switchingAccount}
+                            onClick={handleSwitchToAdmin}
+                            className="mb-3 flex w-full items-center justify-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 disabled:opacity-60"
+                          >
+                            <ArrowLeftRight size={15} strokeWidth={1.9} />
+                            <span className="truncate" title={adminAccess.roleName ? `Switch to Admin Panel (${adminAccess.roleName})` : 'Switch to Admin Panel'}>
+                              {switchingAccount ? 'Switching…' : 'Switch to Admin'}
+                            </span>
+                          </Motion.button>
+                        )}
 
                         <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
                           <Motion.button
@@ -2416,26 +2651,36 @@ const TeacherPortalShell = () => {
             </div>
           </header>
 
-          <header className="sticky top-0 z-30 border-b border-white/70 bg-indigo-50 px-3 pb-2.5 pt-[calc(0.625rem+env(safe-area-inset-top))] text-slate-900 shadow-[0_6px_24px_rgba(15,23,42,0.06)] lg:hidden">
-            <div className="flex items-center justify-between gap-3">
-              <button type="button" onClick={() => navigate('/teacher/settings')} className="flex min-w-0 items-center gap-3 text-left" aria-label="Open teacher profile">
-                <span className="relative shrink-0">
-                  {hasProfileImage ? (
-                    <img src={teacherProfile.profilePic} alt="" className="h-10 w-10 rounded-full object-cover ring-2 ring-white/70" />
-                  ) : (
-                    <span className="flex h-10 w-10 items-center justify-center rounded-full border bg-gradient-to-br from-blue-400 to-purple-500 text-sm font-bold text-white ring-2 ring-white/70">{initialsLabel}</span>
-                  )}
-                  <span className="absolute right-0 top-0 h-3 w-3 rounded-full border-2 border-indigo-50 bg-emerald-400" />
-                </span>
-                <span className="min-w-0"><span className="block truncate text-base font-bold leading-tight tracking-tight">{teacherProfile.name || 'Teacher'}</span><span className="block truncate text-xs font-medium text-slate-500">{teacherProfile.department || 'Academic workspace'}</span></span>
-              </button>
-              <div className="flex items-center gap-2">
-                <div className="relative" ref={notificationsRef}>
-                  <button type="button" onClick={handleToggleNotifications} className="relative flex h-9 w-9 items-center justify-center rounded-full text-slate-600 transition hover:bg-white/70 active:scale-95" aria-label="Notifications">
-                    <Bell size={19} />
+          <header className={`sticky top-0 z-30 w-full border-b border-gray-100 bg-white/80 px-3 pt-[env(safe-area-inset-top)] backdrop-blur-xl sm:px-5 lg:hidden ${hideTopHeader ? 'hidden' : ''}`}>
+            <div className="flex h-14 items-center justify-between gap-2 sm:h-16 sm:gap-4">
+              <button type="button" onClick={() => setSidebarOpen(true)} className="shrink-0 rounded-xl p-2 transition-all hover:bg-gray-100 active:scale-95" aria-label="Open all teacher options" aria-expanded={sidebarOpen}><Menu size={20} className="text-gray-600" /></button>
+              <div className="flex min-w-0 flex-1 items-center justify-center gap-2">
+                <img src={schoolLogo || '/logo_new.png'} alt="" className="h-8 w-8 shrink-0 rounded-full border border-gray-200 bg-white object-cover" />
+                <p className="truncate text-base font-bold tracking-wide text-gray-900">{(schoolName || '').trim().split(/\s+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase()).join('.') || 'Teacher'}</p>
+              </div>
+              {mobileSearchOpen && (
+                <div className="animate-header-search absolute inset-x-0 bottom-0 z-50 flex h-14 items-center gap-2 bg-white px-3 sm:h-16 sm:px-5">
+                  <TeacherModuleSearch autoFocus onDone={() => setMobileSearchOpen(false)} />
+                  <button type="button" onClick={() => setMobileSearchOpen(false)} className="relative flex h-[35px] w-[35px] shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gray-200 transition-colors hover:bg-gray-100 active:scale-95" aria-label="Close search">
+                    <Motion.span initial={{ rotate: -180, scale: 0.4, opacity: 0 }} animate={{ rotate: 0, scale: 1, opacity: 1 }} transition={{ duration: 0.22, ease: 'easeInOut' }} className="flex">
+                      <X size={19} className="text-gray-600" />
+                    </Motion.span>
+                  </button>
+                </div>
+              )}
+              <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                <button type="button" onClick={() => setMobileSearchOpen(true)} className="flex h-[35px] w-[35px] items-center justify-center rounded-xl transition-colors hover:bg-gray-100 active:scale-95" aria-label="Search modules">
+                  <Motion.span key={mobileSearchOpen ? 'open' : 'closed'} initial={{ rotate: 180, scale: 0.4, opacity: 0 }} animate={{ rotate: 0, scale: 1, opacity: 1 }} transition={{ duration: 0.22, ease: 'easeInOut' }} className="flex">
+                    <Search size={19} className="text-gray-600" />
+                  </Motion.span>
+                </button>
+                <div className="relative" ref={mobileNotificationsRef}>
+                  <button type="button" onClick={handleToggleNotifications} className={`relative rounded-xl p-2 transition-all hover:bg-gray-100 active:scale-95 ${showNotifications ? 'bg-gray-200' : ''}`} aria-label="Notifications" aria-expanded={showNotifications}>
+                    <Bell size={19} className="text-gray-600" />
                     {unreadCount > 0 && (
-                      <span className="absolute -right-1 -top-1 flex min-h-[17px] min-w-[17px] items-center justify-center rounded-full border-2 border-indigo-50 bg-red-500 px-1 text-[10px] font-bold leading-none text-white">
-                        {unreadCount > 9 ? '9+' : unreadCount}
+                      <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center">
+                        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+                        <span className="relative inline-flex h-4 w-4 items-center justify-center rounded-full bg-red-500 text-[9px] font-bold text-white">{unreadCount > 9 ? '9+' : unreadCount}</span>
                       </span>
                     )}
                   </button>
@@ -2448,6 +2693,7 @@ const TeacherPortalShell = () => {
                         loading={notifLoading}
                         error={notifError}
                         onMarkAllRead={markAllRead}
+                        onMarkRead={(id) => markRead(id)}
                         onDismissNotification={dismissHeaderNotification}
                         formatTime={timeAgo}
                         onOpenNotification={async (notification) => {
@@ -2460,12 +2706,11 @@ const TeacherPortalShell = () => {
                     )}
                   </AnimatePresence>
                 </div>
-                <button type="button" onClick={() => setSidebarOpen(true)} className="flex h-9 w-9 items-center justify-center rounded-full text-slate-600 transition hover:bg-white/70 active:scale-95" aria-label="Open all teacher options" aria-expanded={sidebarOpen}><Menu size={19} /></button>
               </div>
             </div>
           </header>
 
-          <main className={`flex-1 min-h-0 pb-[calc(4.5rem+env(safe-area-inset-bottom))] lg:pb-0 ${isSmartPlannerRoute ? 'p-0' : ''} ${hasContainedPageScroll ? 'overflow-hidden' : 'overflow-y-auto overscroll-contain'}`}>
+          <main className={`flex-1 min-h-0 pb-[calc(3.5rem+env(safe-area-inset-bottom))] lg:pb-0 ${isSmartPlannerRoute ? 'p-0' : ''} ${isClassesListRoute || isCommunityWallRoute ? 'pt-[env(safe-area-inset-top)]' : ''} ${isClassWorkspaceRoute && !isClassLessonPlanRoute ? 'px-3 pt-[max(1rem,env(safe-area-inset-top))] sm:px-4 lg:px-6 lg:pt-5' : ''} ${isClassLessonPlanRoute ? 'px-3 pt-[max(1rem,env(safe-area-inset-top))] sm:px-4 lg:px-6 lg:pt-5' : ''} ${hasContainedPageScroll ? 'overflow-hidden' : 'overflow-y-auto overscroll-contain'}`}>
             <div className={isChatRoute
               ? 'flex h-full min-h-0 flex-col'
               : isSmartPlannerRoute || isClassesHubRoute
@@ -2473,12 +2718,14 @@ const TeacherPortalShell = () => {
                 : isAttendanceRoute
                   ? 'h-full min-h-0 overflow-y-auto overscroll-contain p-3 sm:p-6'
                   : `min-h-full ${isDashboardRoute ? 'p-0' : ''}`}>
+              <Suspense fallback={<div className="flex h-40 items-center justify-center"><div className="h-7 w-7 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" /></div>}>
               <Routes>
                 <Route index element={<Navigate to="/teacher/dashboard" replace />} />
                 <Route path="dashboard" element={<TeacherDashboard />} />
                 <Route path="classes" element={<ClassesHub />} />
                 <Route path="classes/:classId" element={<ClassWorkspace notifications={notificationItems} seenState={moduleSeenState} />}>
                   <Route index element={<Navigate to="overview/analytics" replace />} />
+                  <Route path="lesson-plan" element={<ClassLessonPlan />} />
                   <Route
                     path="students"
                     element={
@@ -2496,7 +2743,17 @@ const TeacherPortalShell = () => {
                   <Route path="overview/attendance" element={<ClassAttendanceOverview />} />
                   <Route path="students/attendance" element={<AttendanceManagement />} />
                   <Route path="students/health-records" element={<HealthUpdatesAdvanced />} />
-                  <Route path="students/observations" element={<StudentObservationOverview />} />
+                  <Route path="students/observations" element={<Navigate to="../../wellbeing/observations" relative="path" replace />} />
+                  <Route path="students/directory" element={<StudentDirectory />} />
+                  <Route path="observations/*" element={<Navigate to="../students/health-records" replace />} />
+                  <Route path="wellbeing/overview" element={<PlaceholderModule icon={Heart} title="Wellbeing Overview" description="A summary of emotional wellbeing across the class. Coming soon." />} />
+                  <Route path="wellbeing/check-ins" element={<PlaceholderModule icon={Smile} title="Emotional Check-ins" description="Student emotional check-ins. Coming soon." />} />
+                  <Route path="wellbeing/mood" element={<PlaceholderModule icon={Activity} title="Mood Tracking" description="Mood trends over time. Coming soon." />} />
+                  <Route path="wellbeing/observations" element={<StudentObservationOverview />} />
+                  <Route path="ai/insights" element={<GenerateAIPathPortal />} />
+                  <Route path="ai/performance" element={<StudentAnalyticsPortal />} />
+                  <Route path="ai/learning-gaps" element={<PlaceholderModule icon={Target} title="Learning Gap Detection" description="AI-detected learning gaps for this class. Coming soon." />} />
+                  <Route path="ai/recommendations" element={<PlaceholderModule icon={Lightbulb} title="AI Recommendations" description="AI teaching recommendations for this class. Coming soon." />} />
                   <Route path="students/achievements" element={<TeacherAchievements />} />
                   <Route path="students/analytics" element={<StudentAnalyticsPortal />} />
                   <Route path="students/:studentId/ai-learning/:subject" element={<AILearningPath />} />
@@ -2569,10 +2826,11 @@ const TeacherPortalShell = () => {
                   element={<TeacherNotifications />}
                 />
                 <Route path="exam-duty" element={<TeacherExamDutyList />} />
+                <Route path="exam-scan" element={<TeacherExamScanner />} />
                 <Route path="exam-duty/:notificationId" element={<TeacherExamDuty />} />
                 <Route path="community-wall" element={<TeacherAlcove />} />
                 <Route path="resource-library" element={<Navigate to="/teacher/community-wall" replace />} />
-                <Route path="lesson-plan" element={<div className="p-3 sm:p-5 lg:p-6"><AIPoweredTeaching /></div>} />
+                <Route path="lesson-plan" element={<Navigate to="/teacher/classes/current/lesson-plan" replace />} />
                 <Route path="tryout" element={<TryoutManagement />} />
                 <Route path="ai-tools" element={<TeacherAIToolsPanel />} />
                 <Route path="live-monitor" element={<LiveExamMonitor />} />
@@ -2611,11 +2869,12 @@ const TeacherPortalShell = () => {
                 <Route path="excuse-letters" element={<Navigate to={buildClassPath('current', 'communication/excuse-letters')} replace />} />
                 <Route path="feedback" element={<Navigate to={buildClassPath('current', 'communication/feedback')} replace />} />
               </Routes>
+              </Suspense>
             </div>
           </main>
 
-          <nav aria-label="Teacher mobile navigation" className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200/80 bg-white/95 px-2 pb-[calc(.375rem+env(safe-area-inset-bottom))] pt-1.5 shadow-[0_-4px_20px_rgba(0,0,0,0.04)] backdrop-blur-md will-change-transform lg:hidden">
-            <div className="mx-auto flex max-w-md items-center justify-around sm:max-w-xl md:max-w-2xl">
+          <nav aria-label="Teacher mobile navigation" className="fixed inset-x-0 bottom-0 z-40 border-t border-gray-200 bg-white/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-md will-change-transform lg:hidden">
+            <div className="mx-auto grid h-14 max-w-3xl grid-cols-5">
               {mobileNavigation.map((item) => {
                 const Icon = item.icon;
                 const notificationCount = item.action === 'profile'
@@ -2624,17 +2883,17 @@ const TeacherPortalShell = () => {
                 const active = item.action === 'profile'
                   ? showMobileProfileMenu || location.pathname.startsWith('/teacher/settings')
                   : isItemActive(item.path) || (item.label === 'Classes' && location.pathname.startsWith('/teacher/classes') && !location.pathname.includes('/communication/chat'));
-                const itemClasses = `flex min-w-[58px] flex-col items-center rounded-xl px-2 py-1 text-[10px] font-semibold transition active:scale-95 ${active ? 'text-violet-600' : 'text-slate-400'}`;
+                const itemClasses = `flex h-full w-full flex-col items-center justify-center gap-0.5 text-[10px] leading-none tracking-tight transition-all active:scale-95 ${active ? 'font-bold text-amber-600' : 'font-medium text-slate-400'}`;
                 const content = (
                   <>
-                    <span className={`relative mb-0.5 flex h-8 w-8 items-center justify-center rounded-full ${active ? 'bg-purple-100' : ''}`}><Icon size={active ? 17 : 19} fill={active && item.icon === Home ? 'currentColor' : 'none'} />{notificationCount > 0 && <span className="absolute -right-1 -top-1 flex min-h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold leading-none text-white shadow">{notificationCount > 99 ? '99+' : notificationCount}</span>}</span>
+                    <span className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-all duration-200 ${active ? 'bg-amber-500 text-white shadow-sm' : 'text-slate-400'}`}><Icon size={19} strokeWidth={active ? 2.5 : 2} />{notificationCount > 0 && <span className="absolute -right-1 -top-1 flex min-h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[9px] font-bold leading-none text-white shadow">{notificationCount > 99 ? '99+' : notificationCount}</span>}</span>
                     {item.label}
                   </>
                 );
 
                 if (item.action === 'profile') {
                   return (
-                    <div key={item.label} className="relative" ref={mobileProfileMenuRef}>
+                    <div key={item.label} className="relative h-full" ref={mobileProfileMenuRef}>
                       <button
                         type="button"
                         onClick={() => setShowMobileProfileMenu((prev) => !prev)}
@@ -2672,6 +2931,17 @@ const TeacherPortalShell = () => {
                                 className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-indigo-700 transition hover:bg-indigo-50 disabled:opacity-60"
                               >
                                 <ArrowLeftRight size={16} /> Switch to Principal
+                              </button>
+                            )}
+                            {adminAccess && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={switchingAccount}
+                                onClick={handleSwitchToAdmin}
+                                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left text-sm font-medium text-emerald-700 transition hover:bg-emerald-50 disabled:opacity-60"
+                              >
+                                <ArrowLeftRight size={16} /> Switch to Admin
                               </button>
                             )}
                             <button

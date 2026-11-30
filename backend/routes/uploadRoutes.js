@@ -68,9 +68,40 @@ const parseTags = (value) => String(value || "")
   .slice(0, 10)
   .map((tag) => tag.slice(0, 64));
 
+// Some browsers/OS setups (notably Windows with odd file associations) send
+// documents as application/octet-stream or with no type at all. Fall back to the
+// file extension so a normal PDF/DOCX/PPTX is not rejected as "unsupported".
+const EXTENSION_MIME_TYPES = {
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  txt: "text/plain",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+  heic: "image/heic",
+  heif: "image/heif",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  mp4: "video/mp4",
+  webm: "video/webm",
+};
+
 const validateFile = (file) => {
   if (!file) return "No file received";
-  if (!ALLOWED_MIME_TYPES.has(file.mimetype)) return "Unsupported file type";
+  if (!ALLOWED_MIME_TYPES.has(file.mimetype)) {
+    const ext = String(file.originalname || "").split(".").pop().toLowerCase();
+    const inferred = EXTENSION_MIME_TYPES[ext];
+    const generic = !file.mimetype || file.mimetype === "application/octet-stream" || file.mimetype === "binary/octet-stream";
+    if (!inferred || !generic) return `Unsupported file type (${file.mimetype || "unknown"})`;
+    file.mimetype = inferred;
+  }
   return null;
 };
 
@@ -82,6 +113,30 @@ const resolveFolder = (req, res) => {
   }
   return folder;
 };
+
+// Fresh, short-lived link to a teacher's own study material (the link saved at
+// upload time expires). Only keys inside the teacher's school folder are signed.
+router.post("/s3/study-material/sign", authTeacher, async (req, res) => {
+  // #swagger.tags = ['Uploads']
+  try {
+    if (!req.schoolId) return res.status(400).json({ message: "School is required" });
+    const items = Array.isArray(req.body?.files) ? req.body.files.slice(0, 50) : [];
+    const prefix = `schools/${String(req.schoolId)}/`;
+    const urls = await Promise.all(items.map(async (item) => {
+      const key = String(item?.s3Key || "").trim();
+      if (!key || !key.startsWith(prefix) || key.includes("..")) return "";
+      try {
+        return await getAttachmentDownloadUrl({ s3Key: key, s3Bucket: item?.s3Bucket, s3Region: item?.s3Region, storageProvider: "s3" });
+      } catch {
+        return "";
+      }
+    }));
+    return res.json({ urls });
+  } catch (e) {
+    console.error("S3 study material sign error:", e.message);
+    return res.status(503).json({ message: "Could not prepare the file preview" });
+  }
+});
 
 // Study materials use a private S3 bucket. The database stores the stable S3
 // key; clients receive a short-lived signed URL for immediate preview.

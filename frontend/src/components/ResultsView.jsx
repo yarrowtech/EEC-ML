@@ -1,22 +1,21 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { ResultPickerCard, useCompactExamLayout } from './StudentExamPickerCard';
 import {
   Award,
   TrendingUp,
-  TrendingDown,
   Download,
+  RefreshCw,
   Target,
   Calendar,
   Trophy,
   AlertCircle,
   ChevronDown,
-  ChevronUp,
   ChevronLeft,
   ChevronRight,
   CheckCircle2,
   XCircle,
   Loader2,
-  Sparkles,
   GraduationCap,
   ShieldCheck,
   BookOpen,
@@ -24,9 +23,8 @@ import {
   Medal,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { motion as Motion, AnimatePresence } from 'framer-motion';
+import { motion as Motion } from 'framer-motion';
 import { downloadSingleReportCardPdf } from '../utils/reportCardPdf';
-import PostExamFeedbackView from './PostExamFeedbackView';
 import PageHeader from './PageHeader';
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
@@ -39,6 +37,8 @@ const formatDate = (value) => {
   if (!value) return '';
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) return '';
+  const dateOnly = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (dateOnly) return `${dateOnly[3]}/${dateOnly[2]}/${dateOnly[1]}`;
   const day = String(parsed.getDate()).padStart(2, '0');
   const month = String(parsed.getMonth() + 1).padStart(2, '0');
   const year = parsed.getFullYear();
@@ -76,11 +76,6 @@ const scoreTier = (pct) => pct >= 80
     ? { ring: '#f59e0b', text: 'text-amber-600', soft: 'bg-amber-50', border: 'border-amber-200', bar: 'bg-amber-500' }
     : { ring: '#ef4444', text: 'text-rose-600', soft: 'bg-rose-50', border: 'border-rose-200', bar: 'bg-rose-500' };
 
-const AVATAR_COLORS = [
-  'bg-indigo-500', 'bg-sky-500', 'bg-violet-500', 'bg-fuchsia-500',
-  'bg-teal-500', 'bg-orange-500', 'bg-pink-500', 'bg-blue-500',
-];
-
 const RESULTS_PAGE_SIZE = 5;
 const JSON_NO_CACHE_OPTIONS = {
   cache: 'no-store',
@@ -94,6 +89,7 @@ const JSON_NO_CACHE_OPTIONS = {
 // ExamGroup has no explicit session/academic-year field, so the session label is
 // derived from its start date assuming an Apr–Mar academic year (e.g. "2024-2025").
 const deriveSessionLabel = (group) => {
+  if (group?.session) return group.session;
   const raw = group?.startDate || group?.endDate;
   if (!raw) return 'Other';
   const parsed = new Date(raw);
@@ -101,6 +97,12 @@ const deriveSessionLabel = (group) => {
   const year = parsed.getFullYear();
   const startYear = parsed.getMonth() < 3 ? year - 1 : year;
   return `${startYear}-${startYear + 1}`;
+};
+
+const sessionKey = (session) => String(session || '').trim().toLowerCase().replace(/\s*[-–—]\s*/g, '-');
+const displayClassName = (value) => {
+  const name = String(value || '').trim();
+  return name && !/^class\b/i.test(name) ? `Class ${name}` : name;
 };
 
 const buildExamCardFromReport = (rc, group, meta = {}) => {
@@ -175,8 +177,10 @@ const buildFallbackPublishedCards = (results = []) => {
         title: exam?.term || exam?.title || 'Exam',
         term: exam?.term || '',
         status: String(exam?.status || 'completed').toLowerCase(),
-        startDate: exam?.date || result?.createdAt || null,
-        endDate: exam?.date || result?.createdAt || null,
+        startDate: null,
+        endDate: null,
+        session: result.examSession,
+        className: result.examClassName || exam.grade,
       },
       student: {
         studentName: student?.name || 'Student',
@@ -189,10 +193,21 @@ const buildFallbackPublishedCards = (results = []) => {
         academicYear: student?.academicYear || '',
       },
       subjects: [],
+      schedule: result.examGroupSchedule,
       totalObtained: 0,
       totalMarks: 0,
       latestDate: result?.createdAt || exam?.date || null,
     };
+
+    if (exam.date && !Number.isNaN(new Date(exam.date).getTime())) {
+      if (!existing.group.startDate || new Date(exam.date) < new Date(existing.group.startDate)) {
+        existing.group.startDate = exam.date;
+      }
+      if (!existing.group.endDate || new Date(exam.date) > new Date(existing.group.endDate)) {
+        existing.group.endDate = exam.date;
+      }
+    }
+    existing.schedule ||= result.examGroupSchedule;
 
     const obtained = toNumber(result?.marks, 0);
     const maxMarks = toNumber(exam?.marks, 0);
@@ -211,6 +226,11 @@ const buildFallbackPublishedCards = (results = []) => {
 
   return [...groupMap.values()]
     .map((entry) => {
+      const group = {
+        ...entry.group,
+        startDate: entry.schedule?.startDate || entry.group.startDate || entry.latestDate,
+        endDate: entry.schedule?.endDate || entry.group.endDate,
+      };
       const percentage = entry.totalMarks > 0 ? (entry.totalObtained / entry.totalMarks) * 100 : 0;
       const rawReportCard = {
         studentId: entry.student.studentName,
@@ -236,9 +256,9 @@ const buildFallbackPublishedCards = (results = []) => {
 
       return {
         id: entry.group._id,
-        group: entry.group,
+        group,
         raw: rawReportCard,
-        card: buildExamCardFromReport(rawReportCard, entry.group, metaMap.get(entry.group._id) || {}),
+        card: buildExamCardFromReport(rawReportCard, group, metaMap.get(entry.group._id) || {}),
       };
     })
     .sort((a, b) => {
@@ -248,27 +268,56 @@ const buildFallbackPublishedCards = (results = []) => {
     });
 };
 
-const ResultsView = () => {
+/**
+ * Exam + assignment results.
+ * @param {'student'|'parent'} portal  parent mode reads the given child's results
+ * @param {string} studentId           required in parent mode
+ */
+const ResultsView = ({ portal = 'student', studentId = '' } = {}) => {
+  const isParent = portal === 'parent';
   const location = useLocation();
   const [template, setTemplate] = useState(null);
   const [reportCard, setReportCard] = useState(null);
+  const [academicContext, setAcademicContext] = useState(null);
   const [publishedResults, setPublishedResults] = useState([]);
   const [assignmentResults, setAssignmentResults] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
-  const [sessionFilter, setSessionFilter] = useState('all');
+  const [selectedSessions, setSelectedSessions] = useState(null);
   const [examFilter, setExamFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [downloadingId, setDownloadingId] = useState('');
+  const [pick, setPick] = useState(null);
+  const [mobileDetail, setMobileDetail] = useState(false);
+  const useResultCards = useCompactExamLayout();
+  // One bordered panel that fills the screen; the lists scroll inside it.
+  const shellRef = useRef(null);
+  const [shellHeight, setShellHeight] = useState(null);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = shellRef.current;
+      if (!el || useResultCards || window.innerWidth < 1024) { setShellHeight(null); return; }
+      setShellHeight(Math.max(520, window.innerHeight - el.getBoundingClientRect().top - 16));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [loading, useResultCards]);
 
   const fetchRequestIdRef = useRef(0);
 
-  const fetchExamWiseReport = useCallback(async () => {
+  const fetchExamWiseReport = useCallback(async (refresh = false) => {
     const token = localStorage.getItem('token');
     const userType = localStorage.getItem('userType');
-    if (!token || userType !== 'Student') {
+    if (!token || (!isParent && userType !== 'Student')) {
       setError('Please login as student to view results.');
       setLoading(false);
+      return;
+    }
+    if (isParent && !studentId) {
+      // Waiting for the parent's child list to resolve.
+      setLoading(true);
       return;
     }
 
@@ -279,12 +328,20 @@ const ResultsView = () => {
     const requestId = ++fetchRequestIdRef.current;
     const isStale = () => fetchRequestIdRef.current !== requestId;
 
-    setLoading(true);
+    if (refresh) setRefreshing(true);
+    else setLoading(true);
     setError('');
     try {
-      const reportCardEndpoint = `${API_BASE}/api/reports/report-cards/me`;
-      const resultsEndpoint = `${API_BASE}/api/exam/results/me`;
-      const assignmentResultsEndpoint = `${API_BASE}/api/student/auth/results`;
+      const childQ = `studentId=${encodeURIComponent(studentId)}`;
+      const reportCardEndpoint = isParent
+        ? `${API_BASE}/api/reports/report-cards/parent?${childQ}`
+        : `${API_BASE}/api/reports/report-cards/me`;
+      const resultsEndpoint = isParent
+        ? `${API_BASE}/api/parent/results/exams?${childQ}`
+        : `${API_BASE}/api/exam/results/me${refresh ? '?refresh=true' : ''}`;
+      const assignmentResultsEndpoint = isParent
+        ? `${API_BASE}/api/parent/results/assignments?${childQ}`
+        : `${API_BASE}/api/student/auth/results`;
 
       const fetchJson = async (url) => {
         const response = await fetch(url, {
@@ -321,9 +378,21 @@ const ResultsView = () => {
       // exam group the report-card endpoint happens to resolve.
       if (reportCardResult.status === 'fulfilled') {
         const data = reportCardResult.value || {};
-        setTemplate(data?.template || null);
-        setReportCard(data?.reportCard || null);
-      } else {
+        if (isParent) {
+          // Parent endpoint returns { template, reportCards: [...] }.
+          const card = (Array.isArray(data?.reportCards) ? data.reportCards : [])
+            .find((c) => String(c?.studentId) === String(studentId)) || null;
+          setTemplate(data?.template ? {
+            ...data.template,
+            signatureLabel: card?.classTeacherName || data.template.signatureLabel,
+            principalLabel: card?.principalName || data.template.principalLabel,
+          } : null);
+          setReportCard(card);
+        } else {
+          setTemplate(data?.template || null);
+          setReportCard(data?.reportCard || null);
+        }
+      } else if (!refresh) {
         console.warn('Report card fetch skipped', reportCardResult.reason);
         setTemplate(null);
         setReportCard(null);
@@ -334,9 +403,14 @@ const ResultsView = () => {
         // Handle both old array format and new { success, data } format
         const studentResults = Array.isArray(payload) ? payload : (payload?.data || []);
         setPublishedResults(Array.isArray(studentResults) ? studentResults : []);
+        setAcademicContext(payload?.academicContext || null);
       } else {
         console.warn('Student results fetch skipped', studentResultsResult.reason);
-        setPublishedResults([]);
+        if (refresh) setError('Unable to refresh exam results.');
+        else {
+          setPublishedResults([]);
+          setAcademicContext(null);
+        }
       }
 
       if (assignmentResult.status === 'fulfilled') {
@@ -349,7 +423,7 @@ const ResultsView = () => {
               ? payload.data
               : [];
         setAssignmentResults(combinedResults.filter((result) => result?.resultType === 'assignment'));
-      } else {
+      } else if (!refresh) {
         console.warn('Assignment results fetch skipped', assignmentResult.reason);
         setAssignmentResults([]);
       }
@@ -362,9 +436,12 @@ const ResultsView = () => {
       setPublishedResults([]);
       setAssignmentResults([]);
     } finally {
-      if (!isStale()) setLoading(false);
+      if (!isStale()) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, []);
+  }, [isParent, studentId]);
 
   useEffect(() => {
     fetchExamWiseReport();
@@ -407,7 +484,7 @@ const ResultsView = () => {
     };
   }, [examCards]);
 
-  const activeAcademicSession = String(reportCard?.academicYear || '').trim();
+  const activeAcademicSession = String(academicContext?.activeSession || reportCard?.academicYear || '').trim();
   const effectiveExamGroups = useMemo(() => examEntries.map((entry) => entry.group), [examEntries]);
 
   const groupsWithSession = useMemo(
@@ -419,24 +496,34 @@ const ResultsView = () => {
   );
 
   const sessionOptions = useMemo(() => {
-    const seen = new Set();
-    const list = [];
-    if (activeAcademicSession) {
-      seen.add(activeAcademicSession);
-      list.push(activeAcademicSession);
-    }
-    groupsWithSession.forEach((g) => {
-      if (!seen.has(g.sessionLabel)) {
-        seen.add(g.sessionLabel);
-        list.push(g.sessionLabel);
-      }
-    });
-    return list;
-  }, [groupsWithSession, activeAcademicSession]);
+    const options = new Map();
+    const addSession = (session, className) => {
+      const key = sessionKey(session);
+      if (!key) return;
+      const option = options.get(key) || { key, classes: new Set() };
+      const name = displayClassName(className);
+      if (name) option.classes.add(name);
+      options.set(key, option);
+    };
+    addSession(activeAcademicSession, academicContext?.className || reportCard?.grade);
+    groupsWithSession.forEach(group => addSession(group.sessionLabel, group.className));
+    academicContext?.history?.forEach(entry => addSession(entry.session, entry.className));
+    return [...options.values()].map(option => ({
+      key: option.key,
+      label: [...option.classes].join(', ') || 'Class unavailable',
+    }));
+  }, [groupsWithSession, activeAcademicSession, academicContext, reportCard?.grade]);
+
+  const defaultSession = sessionOptions[0]?.key;
+  const selectedSessionKeys = useMemo(
+    () => selectedSessions ?? (defaultSession ? [defaultSession] : []),
+    [selectedSessions, defaultSession]
+  );
+  const selectedOptions = sessionOptions.filter(option => selectedSessionKeys.includes(option.key));
 
   const examOptionsForSession = useMemo(
-    () => groupsWithSession.filter((g) => sessionFilter === 'all' || g.sessionLabel === sessionFilter),
-    [groupsWithSession, sessionFilter]
+    () => groupsWithSession.filter(group => selectedSessionKeys.includes(sessionKey(group.sessionLabel))),
+    [groupsWithSession, selectedSessionKeys]
   );
 
   const filteredGroups = useMemo(
@@ -461,7 +548,7 @@ const ResultsView = () => {
   useEffect(() => {
     setExamFilter('all');
     setPage(1);
-  }, [sessionFilter]);
+  }, [selectedSessionKeys]);
 
   useEffect(() => {
     setPage(1);
@@ -477,7 +564,15 @@ const ResultsView = () => {
     try {
       await downloadSingleReportCardPdf({
         template,
-        reportCard: rawReportCard,
+        // The per-exam card is built from results only; the server report card
+        // carries the profile photo, father's name and session attendance.
+        reportCard: {
+          ...rawReportCard,
+          profilePic: rawReportCard.profilePic || reportCard?.profilePic || '',
+          fatherName: rawReportCard.fatherName || reportCard?.fatherName || '',
+          dob: rawReportCard.dob || reportCard?.dob || '',
+          attendance: rawReportCard.attendance || reportCard?.attendance || null,
+        },
         fileName: `report_card_${String(rawReportCard.studentName || 'student').replace(/\s+/g, '_')}_${String(group.title || 'exam').replace(/\s+/g, '_')}.pdf`,
       });
       toast.success('Report card downloaded');
@@ -504,265 +599,254 @@ const ResultsView = () => {
     );
   }
 
+  // ── selection: an exam id or 'assignments' ──────────────────────────
+  const firstExamId = filteredGroups[0]?._id ? String(filteredGroups[0]._id) : null;
+  const activePick = pick && (pick === 'assignments' ? assignmentResults.length > 0 : filteredGroups.some((g) => String(g._id) === pick))
+    ? pick
+    : (firstExamId || (assignmentResults.length ? 'assignments' : null));
+  const activeGroup = activePick && activePick !== 'assignments' ? filteredGroups.find((g) => String(g._id) === activePick) : null;
+  const activeEntry = activeGroup ? entriesById.get(String(activeGroup._id)) : null;
+  const showCardDetail = mobileDetail && activeGroup && activePick === pick;
+
+  const stats = [
+    { label: 'Exams published', value: overview.examsTaken, icon: Award, tone: 'text-blue-600 bg-blue-50' },
+    { label: 'Average score', value: hasResults ? `${overview.averagePercentage.toFixed(1)}%` : '—', icon: Target, tone: 'text-amber-600 bg-amber-50' },
+    { label: 'Best exam', value: overview.topScore ? `${parseFloat(overview.topScore.percentage)}%` : '—', sub: overview.topScore?.examName, icon: TrendingUp, tone: 'text-emerald-600 bg-emerald-50' },
+    { label: 'Assignments graded', value: assignmentResults.length, icon: CheckCircle2, tone: 'text-violet-600 bg-violet-50' },
+  ];
+
   return (
-    <div className="space-y-5 bg-[radial-gradient(circle_at_top_left,_rgba(250,204,21,0.14),_transparent_24%),radial-gradient(circle_at_top_right,_rgba(251,146,60,0.12),_transparent_26%),linear-gradient(180deg,_#fffaf3_0%,_#f8fafc_100%)] p-3 pb-24 md:p-4 md:pb-6">
-      {/* <div className="relative overflow-hidden rounded-[28px] border border-amber-200/70 bg-gradient-to-r from-amber-400 via-orange-500 to-amber-500 p-5 text-white shadow-[0_28px_80px_-45px_rgba(249,115,22,0.65)] md:p-7">
-        <div className="absolute inset-0 opacity-20">
-          <div className="absolute -right-10 top-0 h-40 w-40 rounded-full bg-white/40 blur-3xl" />
-          <div className="absolute -left-12 bottom-0 h-32 w-32 rounded-full bg-yellow-100/50 blur-3xl" />
-        </div>
-
-        <div className="relative z-10 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div className="max-w-2xl">
-            <div className="inline-flex items-center gap-2 rounded-full border border-white/30 bg-white/15 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/90">
-              <Sparkles className="h-3.5 w-3.5" />
-              Academic Progress
-            </div>
-            <div className="mt-4 flex items-center gap-3">
-              <Trophy className="h-7 w-7 text-amber-100" />
-              <h1 className="text-2xl font-bold tracking-tight md:text-4xl">My Results</h1>
-            </div>
-            <p className="mt-2 text-sm leading-6 text-amber-50/95 md:text-base">
-              Track your published exam performance, review subject-wise marks, and download the official report card when it becomes available.
-            </p>
+    <div className="p-3 pb-24 md:p-4 md:pb-4">
+      <div
+        ref={shellRef}
+        style={shellHeight ? { height: shellHeight } : undefined}
+        className="flex min-h-[520px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+      >
+        {/* ── Header strip ── */}
+        <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-slate-200 px-4 py-3">
+          <span className="flex size-10 items-center justify-center rounded-xl bg-amber-100 text-amber-600"><Trophy className="size-5" /></span>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-[17px] font-bold leading-tight text-slate-900">My Results</h1>
+            <p className="text-[12px] text-slate-500">{useResultCards
+              ? 'Choose an exam to see its scorecard, or view assignment marks below.'
+              : 'Pick an exam on the left to see your marks for every subject.'}</p>
           </div>
-
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:min-w-[430px]">
-            <HeroMetric
-              label="Average"
-              value={`${overview.averagePercentage.toFixed(1)}%`}
-              helper={hasResults ? 'Across published exams' : 'Waiting for first result'}
-            />
-            <HeroMetric
-              label="Published"
-              value={overview.examsTaken}
-              helper={overview.examsTaken === 1 ? 'Exam available' : 'Exams available'}
-            />
-            <HeroMetric
-              label="Updated"
-              value={lastUpdated ? lastUpdated.toLocaleDateString() : 'Today'}
-              helper="Latest sync"
-            />
-          </div>
-        </div>
-      </div> */}
-      <PageHeader
-        title="Results"
-        eyebrow={activeAcademicSession ? `Session ${activeAcademicSession}` : undefined}
-        description="Published exam performance, subject-wise marks and your report card."
-      />
-      {activeAcademicSession && (
-        <div className="-mt-2 inline-flex items-center gap-2 rounded-full border border-amber-100 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700">
-          <span className="h-2 w-2 rounded-full bg-amber-500" />
-          Active Session: {activeAcademicSession}
-        </div>
-      )}
-      {error && (
-        <div className="rounded-2xl border border-red-100 bg-red-50 px-4 py-3 text-sm text-red-700 flex items-center gap-2">
-          <AlertCircle size={16} className="shrink-0" />
-          {error}
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <SummaryCard
-          icon={Award}
-          title="Published Exams"
-          value={overview.examsTaken}
-          subtitle={hasResults ? 'Results available now' : 'No published records yet'}
-          grad="from-blue-500 to-indigo-600"
-          shadow="shadow-blue-200/60"
-        />
-        <SummaryCard
-          icon={TrendingUp}
-          title="Best Exam"
-          value={overview.topScore ? `${parseFloat(overview.topScore.percentage)}%` : 'N/A'}
-          subtitle={overview.topScore?.examName || 'Awaiting published result'}
-          grad="from-emerald-500 to-teal-600"
-          shadow="shadow-emerald-200/60"
-        />
-        <SummaryCard
-          icon={Target}
-          title="Average Score"
-          value={`${parseFloat(overview.averagePercentage)}%`}
-          subtitle={hasResults ? 'Current published average' : 'Will appear after first result'}
-          grad="from-amber-400 to-orange-500"
-          shadow="shadow-amber-200/60"
-        />
-        <SummaryCard
-          icon={Calendar}
-          title="Latest Exam"
-          value={overview.recentExam?.examName || 'Not available'}
-          subtitle={overview.recentExam?.date ? formatDate(overview.recentExam.date) : 'No exam published'}
-          grad="from-purple-500 to-fuchsia-600"
-          shadow="shadow-purple-200/60"
-        />
-      </div>
-
-      {assignmentResults.length > 0 && (
-        <section className="rounded-2xl border border-indigo-100 bg-white p-4 shadow-sm md:p-5">
-          <div className="mb-4 flex items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">Published Assignment Results</h2>
-              <p className="mt-1 text-xs text-slate-500">Marks and feedback released by your teachers.</p>
-            </div>
-            <span className="rounded-full bg-indigo-50 px-3 py-1 text-xs font-bold text-indigo-700">
-              {assignmentResults.length}
-            </span>
-          </div>
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {assignmentResults.map((result) => (
-              <AssignmentResultCard key={result._id} result={result} />
-            ))}
-          </div>
-        </section>
-      )}
-
-      {effectiveExamGroups.length === 0 ? (
-        <div className="overflow-hidden rounded-[28px] border border-dashed border-amber-200 bg-white shadow-[0_18px_45px_-38px_rgba(15,23,42,0.35)]">
-          <div className="grid gap-0 lg:grid-cols-[1.2fr_0.8fr]">
-            <div className="border-b border-amber-100 bg-[linear-gradient(135deg,_rgba(254,243,199,0.55),_rgba(255,255,255,0.95))] p-6 sm:p-8 lg:border-b-0 lg:border-r">
-              <div className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-white px-3 py-1 text-xs font-semibold uppercase tracking-[0.16em] text-amber-700">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Awaiting Publication
-              </div>
-              <h2 className="mt-4 text-2xl font-bold tracking-tight text-slate-900">Exam results have not been published yet</h2>
-              <p className="mt-3 max-w-xl text-sm leading-7 text-slate-600">
-                Your school has not released an exam result for this term yet. Once marks are published, this page will automatically show your overall percentage, subject breakdown, grade, and downloadable report card.
-              </p>
-              <div className="mt-6 grid gap-3 sm:grid-cols-2">
-                <InfoTile
-                  icon={GraduationCap}
-                  title="What will appear here"
-                  copy="Exam name, marks, grade, pass or fail status, and subject-wise performance."
-                />
-                <InfoTile
-                  icon={BookOpen}
-                  title="What to do now"
-                  copy="Check with your class teacher or school noticeboard if you expected a published result already."
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-col justify-center bg-slate-50/80 p-6 sm:p-8">
-              <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-white shadow-sm">
-                <Trophy className="h-10 w-10 text-amber-300" />
-              </div>
-              <p className="mt-5 text-center text-sm font-semibold text-slate-700">
-                Nothing is missing from your account right now.
-              </p>
-              <p className="mt-2 text-center text-sm leading-6 text-slate-500">
-                This section will update as soon as the school publishes your exam record.
-              </p>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="rounded-2xl border border-gray-100 bg-white p-4 shadow-sm md:p-5">
-            <div className="mb-3 flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
-                <Search className="h-4 w-4" />
-              </div>
-              <h3 className="text-sm font-bold text-gray-800">Find a Result</h3>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-gray-500">Session</label>
-                <select
-                  value={sessionFilter}
-                  onChange={(e) => setSessionFilter(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm font-medium text-gray-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-                >
-                  <option value="all">All Sessions</option>
-                  {sessionOptions.map((s) => (
-                    <option key={s} value={s}>{s}</option>
+          <div className="flex w-full max-w-full items-center gap-2 sm:w-auto">
+            {sessionOptions.length > 0 && (
+              <details className="relative min-w-0">
+                <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 focus-visible:outline-amber-500">
+                  <span className="truncate">
+                    {[...new Set(selectedOptions.map((option) => option.label))].join(', ') || 'Select classes'}
+                  </span>
+                  <ChevronDown size={14} aria-hidden="true" className="shrink-0" />
+                </summary>
+                <fieldset className="absolute left-0 z-20 mt-2 max-h-56 w-64 max-w-[calc(100vw-4rem)] space-y-1 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2 shadow-lg sm:left-auto sm:right-0">
+                  <legend className="sr-only">Filter results by class</legend>
+                  {sessionOptions.map(option => (
+                    <label key={option.key} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-sm text-slate-700 hover:bg-slate-50">
+                      <input type="checkbox" checked={selectedSessionKeys.includes(option.key)} className="accent-amber-600"
+                        onChange={e => {
+                          const checked = e.target.checked;
+                          setSelectedSessions(previous => {
+                            const keys = previous ?? selectedSessionKeys;
+                            return checked ? [...new Set([...keys, option.key])] : keys.filter(key => key !== option.key);
+                          });
+                        }} />
+                      {option.label}
+                    </label>
                   ))}
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-gray-500">Exam</label>
-                <select
-                  value={examFilter}
-                  onChange={(e) => setExamFilter(e.target.value)}
-                  className="w-full rounded-xl border border-gray-200 bg-gray-50 px-3 py-2.5 text-sm font-medium text-gray-700 outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
-                >
-                  <option value="all">All Exams</option>
-                  {examOptionsForSession.map((g) => (
-                    <option key={g._id} value={g._id}>{g.title || 'Exam'}</option>
-                  ))}
-                </select>
+                </fieldset>
+              </details>
+            )}
+            <button type="button" onClick={() => fetchExamWiseReport(true)} disabled={refreshing}
+              aria-label="Refresh results" aria-busy={refreshing} title="Refresh results"
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-60">
+              <RefreshCw size={15} aria-hidden="true" className={refreshing ? 'animate-spin' : ''} />
+            </button>
+          </div>
+        </div>
+
+        {/* ── Stats row (divided by borders) ── */}
+        <div className="grid shrink-0 grid-cols-2 divide-x divide-y divide-slate-200 border-b border-slate-200 md:grid-cols-4 md:divide-y-0">
+          {stats.map((s) => (
+            <div key={s.label} className="flex items-center gap-3 px-4 py-3">
+              <span className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${s.tone}`}><s.icon className="size-4.5" /></span>
+              <div className="min-w-0">
+                <p className="text-[18px] font-bold leading-none text-slate-900">{s.value}</p>
+                <p className="mt-1 truncate text-[11px] text-slate-500">{s.label}{s.sub ? ` · ${s.sub}` : ''}</p>
               </div>
             </div>
-          </div>
+          ))}
+        </div>
 
-          {filteredCards.length > 0 && (
-            <TermTimeline cards={filteredCards} />
+        {error && (
+          <div className="flex shrink-0 items-center gap-2 border-b border-red-100 bg-red-50 px-4 py-2 text-[12.5px] text-red-700">
+            <AlertCircle size={15} className="shrink-0" /> {error}
+          </div>
+        )}
+
+        {/* ── Body: list | details ── */}
+        <div className={`grid min-h-0 flex-1 grid-cols-1 ${useResultCards ? '' : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]'}`}>
+          {useResultCards && !showCardDetail && (
+            <div className="space-y-5 p-4">
+              <section aria-labelledby="result-exam-list">
+                <h2 id="result-exam-list" className="mb-2 text-sm font-bold text-slate-900">Exams</h2>
+                {filteredGroups.length ? (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {filteredGroups.map((group) => (
+                      <ResultPickerCard
+                        key={group._id}
+                        title={group.title || 'Exam'}
+                        subtitle={group.sessionLabel}
+                        icon={Trophy}
+                        onClick={() => { setPick(String(group._id)); setMobileDetail(true); }}
+                      />
+                    ))}
+                  </div>
+                ) : <p className="text-sm text-slate-500">No exam results published yet.</p>}
+              </section>
+              <section aria-labelledby="result-assignment-list">
+                <h2 id="result-assignment-list" className="mb-2 text-sm font-bold text-slate-900">Assignments</h2>
+                {assignmentResults.length ? (
+                  <AssignmentResultsTable results={assignmentResults} />
+                ) : <p className="text-sm text-slate-500">No assignment results published yet.</p>}
+              </section>
+            </div>
           )}
-
-          <div className="mt-4 space-y-4 flex flex-wrap justify-center gap-4">
-            {filteredGroups.length === 0 ? (
-              <div className="rounded-2xl border border-dashed border-gray-200 bg-gray-50 p-6 text-center text-sm text-gray-500">
-                No exams match this filter.
-              </div>
-            ) : (
-              pageGroups.map((g) => {
-                const entry = entriesById.get(String(g._id));
-                if (!entry?.card) {
-                  return (
-                    <div key={g._id} className="rounded-2xl border border-dashed border-gray-200 bg-gray-50 p-4 text-sm text-gray-500">
-                      No published result for {g.title || 'this exam'}.
-                    </div>
-                  );
-                }
+          {/* left rail */}
+          {!useResultCards && <aside className={`min-h-0 flex-col border-slate-200 lg:flex lg:border-r ${mobileDetail ? 'hidden' : 'flex'}`}>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+              <p className="px-2 pb-1.5 pt-1 text-[10.5px] font-bold uppercase tracking-wide text-slate-400">Exams</p>
+              {filteredGroups.length === 0 ? (
+                <p className="rounded-xl bg-slate-50 px-3 py-4 text-center text-[12px] text-slate-500">No exam results published yet.</p>
+              ) : filteredGroups.map((g) => {
+                const card = entriesById.get(String(g._id))?.card;
+                const pct = card ? toNumber(card.percentage, 0) : null;
+                const active = activePick === String(g._id);
                 return (
-                  <ExamCard
-                    key={g._id}
-                    exam={entry.card}
-                    onDownload={() => handleDownloadFor(g, entry.raw)}
-                    downloadingReportCard={downloadingId === String(g._id)}
-                    showDownload
-                  />
-                );
-              })
-            )}
-
-            {filteredGroups.length > RESULTS_PAGE_SIZE && (
-              <div className="flex items-center justify-center gap-1.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  disabled={page === 1}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 text-gray-500 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                </button>
-                {Array.from({ length: totalPages }).map((_, idx) => (
                   <button
-                    key={idx}
+                    key={g._id}
                     type="button"
-                    onClick={() => setPage(idx + 1)}
-                    className={`h-8 min-w-8 rounded-lg px-2.5 text-xs font-bold transition-colors ${page === idx + 1
-                      ? 'bg-linear-to-r from-indigo-500 to-purple-600 text-white shadow-sm'
-                      : 'border border-gray-200 text-gray-500 hover:bg-gray-50'
-                      }`}
+                    onClick={() => { setPick(String(g._id)); setMobileDetail(true); }}
+                    className={`relative mb-1 flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${active ? 'bg-amber-50 ring-1 ring-amber-200' : 'hover:bg-slate-50'}`}
                   >
-                    {idx + 1}
+                    {active && <span className="absolute inset-y-2 left-0 w-1 rounded-r-full bg-amber-500" />}
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] font-semibold text-slate-900">{g.title || 'Exam'}</span>
+                      <span className="block truncate text-[11px] text-slate-500">{g.sessionLabel}{card?.grade ? ` · Grade ${card.grade}` : ''}</span>
+                    </span>
+                    {pct !== null && (
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${pct >= 80 ? 'bg-emerald-100 text-emerald-700' : pct >= 50 ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'}`}>{pct.toFixed(0)}%</span>
+                    )}
+                    <ChevronRight className="size-4 shrink-0 text-slate-300" />
                   </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  disabled={page === totalPages}
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 text-gray-500 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <ChevronRight className="h-4 w-4" />
-                </button>
-              </div>
-            )}
+                );
+              })}
+
+              {assignmentResults.length > 0 && (
+                <>
+                  <p className="px-2 pb-1.5 pt-3 text-[10.5px] font-bold uppercase tracking-wide text-slate-400">Assignments</p>
+                  <button
+                    type="button"
+                    onClick={() => { setPick('assignments'); setMobileDetail(true); }}
+                    className={`relative flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition ${activePick === 'assignments' ? 'bg-violet-50 ring-1 ring-violet-200' : 'hover:bg-slate-50'}`}
+                  >
+                    {activePick === 'assignments' && <span className="absolute inset-y-2 left-0 w-1 rounded-r-full bg-violet-500" />}
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13px] font-semibold text-slate-900">Assignment marks</span>
+                      <span className="block text-[11px] text-slate-500">Marks & feedback from teachers</span>
+                    </span>
+                    <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-bold text-violet-700">{assignmentResults.length}</span>
+                    <ChevronRight className="size-4 shrink-0 text-slate-300" />
+                  </button>
+                </>
+              )}
+            </div>
+          </aside>}
+
+          {/* right: details */}
+          {(!useResultCards || showCardDetail) && <section className={`min-h-0 flex-col ${useResultCards ? 'flex' : `lg:flex ${mobileDetail ? 'flex' : 'hidden'}`}`}>
+            <button type="button" onClick={() => setMobileDetail(false)} className={`m-3 mb-0 inline-flex items-center gap-1 self-start text-[12px] font-semibold text-amber-700 ${useResultCards ? '' : 'lg:hidden'}`}>
+              <ChevronLeft className="size-4" /> All results
+            </button>
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+              {!activePick ? (
+                <div className="flex h-full flex-col items-center justify-center py-12 text-center">
+                  <span className="flex size-16 items-center justify-center rounded-full bg-amber-50"><Trophy className="size-8 text-amber-300" /></span>
+                  <p className="mt-3 text-[14px] font-semibold text-slate-800">No results yet</p>
+                  <p className="mt-1 max-w-sm text-[12.5px] text-slate-500">When your school publishes exam results or your teachers grade assignments, they will show up here.</p>
+                </div>
+              ) : activePick === 'assignments' ? (
+                <div>
+                  <p className="mb-3 text-[14px] font-bold text-slate-900">Published Assignment Results</p>
+                  <AssignmentResultsTable results={assignmentResults} />
+                </div>
+              ) : activeEntry?.card ? (
+                <ExamCard
+                  exam={activeEntry.card}
+                  onDownload={() => handleDownloadFor(activeGroup, activeEntry.raw)}
+                  downloadingReportCard={downloadingId === String(activeGroup._id)}
+                  showDownload
+                />
+              ) : (
+                <p className="rounded-xl bg-slate-50 p-6 text-center text-[12.5px] text-slate-500">No published result for {activeGroup?.title || 'this exam'}.</p>
+              )}
+            </div>
+          </section>}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// Assignment results as a simple table (one row per graded assignment).
+const assignmentSubject = (result) => String(result?.subject || '').trim() || 'Unspecified subject';
+
+const AssignmentResultsTable = ({ results = [] }) => {
+  const bySubject = new Map();
+  for (const result of results) {
+    const subject = assignmentSubject(result);
+    if (!bySubject.has(subject)) bySubject.set(subject, []);
+    bySubject.get(subject).push(result);
+  }
+  const subjects = Array.from(bySubject.keys()).sort((a, b) => a.localeCompare(b));
+
+  return (
+    <div className="min-w-0 space-y-3">
+      {subjects.map((subject) => (
+        <details key={subject} className="group overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 bg-slate-50 px-4 py-3 text-sm font-semibold text-slate-900 hover:bg-violet-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden">
+            {subject}
+            <ChevronDown size={17} className="shrink-0 text-violet-600 transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div role="region" aria-label={`${subject} assignment marks`} tabIndex={0} className="max-h-[50dvh] overflow-auto border-t border-slate-200 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet-600">
+            <table className="w-full min-w-[360px] text-left text-[12.5px]">
+              <thead className="sticky top-0 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="w-12 whitespace-nowrap px-3 py-2.5">Sl No</th>
+                  <th className="px-3 py-2.5">Assignment</th>
+                  <th className="px-3 py-2.5">Marks</th>
+                  <th className="px-3 py-2.5">Teacher Feedback</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {bySubject.get(subject).map((result, idx) => {
+                  const obtained = toNumber(result?.obtainedMarks, 0);
+                  const total = toNumber(result?.totalMarks, 0);
+                  return (
+                    <tr key={result._id || idx} className="align-top transition hover:bg-slate-50/70">
+                      <td className="px-3 py-2.5 font-semibold text-slate-500">{idx + 1}</td>
+                      <td className="max-w-[200px] px-3 py-2.5"><p className="truncate font-semibold capitalize text-slate-900" title={result?.examName}>{result?.examName || 'Assignment'}</p></td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-500"><span className="font-bold text-slate-900">{obtained}</span> / {total} marks</td>
+                      <td className="max-w-[240px] px-3 py-2.5 text-slate-700">{result?.remarks ? <p className="line-clamp-2" title={result.remarks}>{result.remarks}</p> : <span className="text-slate-400">—</span>}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
-        </>
-      )}
+        </details>
+      ))}
     </div>
   );
 };
@@ -775,44 +859,56 @@ const AssignmentResultCard = ({ result }) => {
     : toNumber(result?.percentage, 0);
   const tier = scoreTier(percentage);
   const passed = String(result?.status || '').toLowerCase() === 'pass';
+  const message = percentage >= 90 ? 'Excellent work!' : percentage >= 75 ? 'Great job!' : percentage >= 50 ? 'Good effort — keep going.' : 'Needs more practice.';
 
   return (
-    <article className={`rounded-2xl border ${tier.border} bg-slate-50 p-4`}>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0">
-          <span className="inline-flex rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-700 shadow-sm">
-            {result?.subject || 'Assignment'}
+    <article className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      {/* top: subject · title · date | score ring */}
+      <div className="flex items-center gap-3 p-3.5">
+        <div className="min-w-0 flex-1">
+          <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10.5px] font-bold text-indigo-700">
+            <BookOpen className="size-3" />{result?.subject || 'Assignment'}
           </span>
-          <h3 className="mt-2 truncate text-sm font-bold text-slate-900">
+          <h3 className="mt-1.5 truncate text-[14px] font-bold capitalize text-slate-900" title={result?.examName}>
             {result?.examName || 'Assignment'}
           </h3>
           {result?.date && (
-            <p className="mt-1 flex items-center gap-1 text-xs text-slate-500">
-              <Calendar className="h-3.5 w-3.5" />
-              Submitted {formatDate(result.date)}
+            <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
+              <Calendar className="size-3" /> Submitted {formatDate(result.date)}
             </p>
           )}
         </div>
-        <div className={`rounded-xl ${tier.soft} px-3 py-2 text-right`}>
-          <p className={`text-lg font-black ${tier.text}`}>{percentage}%</p>
-          {result?.grade && <p className={`text-xs font-bold ${tier.text}`}>Grade {result.grade}</p>}
+        <div className="relative flex size-16 shrink-0 items-center justify-center">
+          <div className="absolute inset-0"><Ring pct={percentage} size={64} stroke={7} color={tier.ring} label="Score" /></div>
+          <span className={`relative text-[14px] font-black ${tier.text}`}>{percentage}%</span>
         </div>
       </div>
 
-      <div className="mt-4 flex items-center justify-between gap-3 border-t border-slate-200 pt-3">
-        <p className="text-sm text-slate-600">
-          <span className="font-bold text-slate-900">{obtainedMarks}</span> / {totalMarks} marks
-        </p>
-        <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${passed ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
-          {passed ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
-          {passed ? 'Pass' : 'Needs work'}
-        </span>
+      {/* middle: marks + progress */}
+      <div className="border-t border-slate-100 px-3.5 py-2.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <p className="text-[13px] text-slate-500">
+            <span className={`text-[18px] font-black ${tier.text}`}>{obtainedMarks}</span> / {totalMarks} marks
+          </p>
+          <div className="flex items-center gap-1.5">
+            {result?.grade && <span className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${tier.soft} ${tier.text}`}>Grade {result.grade}</span>}
+            <span className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-bold ${passed ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+              {passed ? <CheckCircle2 className="size-3" /> : <XCircle className="size-3" />}
+              {passed ? 'Pass' : 'Needs work'}
+            </span>
+          </div>
+        </div>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
+          <Motion.div initial={{ width: 0 }} animate={{ width: `${Math.min(100, Math.max(0, percentage))}%` }} transition={{ duration: 0.6, ease: 'easeOut' }} className={`h-full rounded-full ${tier.bar}`} />
+        </div>
+        <p className="mt-1.5 text-[11px] font-medium text-slate-500">{message}</p>
       </div>
 
+      {/* bottom: feedback */}
       {result?.remarks && (
-        <div className="mt-3 rounded-xl border border-indigo-100 bg-white p-3">
-          <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-600">Teacher feedback</p>
-          <p className="mt-1 text-xs leading-5 text-slate-600">{result.remarks}</p>
+        <div className="border-t border-slate-100 bg-slate-50/70 px-3.5 py-2.5">
+          <p className="flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wide text-indigo-600">💬 Teacher feedback</p>
+          <p className="mt-0.5 text-[12.5px] italic leading-5 text-slate-700">{result.remarks}</p>
         </div>
       )}
     </article>
@@ -896,237 +992,103 @@ const TermTimeline = ({ cards }) => {
 };
 
 const ExamCard = ({ exam, onDownload, downloadingReportCard, showDownload }) => {
-  const [expanded, setExpanded] = useState(true);
-  const [showFeedback, setShowFeedback] = useState(false);
   const percentage = toNumber(exam.percentage, 0);
   const tier = scoreTier(percentage);
   const hasSubjects = Array.isArray(exam.subjects) && exam.subjects.length > 0;
+  const passed = String(exam.status).toLowerCase() === 'pass';
+  const startDate = formatDate(exam.startDate);
+  const endDate = formatDate(exam.endDate);
+  const dateLabel = startDate && endDate
+    ? `${startDate} \u2192 ${endDate}`
+    : startDate || endDate || formatDate(exam.date);
 
   return (
-        <div className={`w-full sm:w-[49%] bg-white rounded-2xl shadow-sm border border-gray-200 border-t-4 self-start ${tier.border} overflow-hidden`}>
-      <div className="p-4 md:p-5">
-        {/* <div className="flex items-center justify-between gap-4">
-          <div className="flex-1 min-w-0">
-            <h3 className="text-base md:text-lg font-semibold text-gray-900 leading-snug">{exam.examName || 'Exam'}</h3>
-            {(exam.startDate || exam.endDate) ? (
-              <div className="flex items-center gap-1 text-xs text-gray-400 mt-1.5">
-                <Calendar size={11} />
-                {formatDate(exam.startDate) || '-'} - {formatDate(exam.endDate) || '-'}
-              </div>
-            ) : exam.date && (
-              <div className="flex items-center gap-1 text-xs text-gray-400 mt-1.5">
-                <Calendar size={11} />
-                {formatDate(exam.date)}
-              </div>
-            )}
-
-            <div className="flex items-center gap-2 mt-3 flex-wrap">
+    <article className={`@container w-full min-w-0 overflow-hidden rounded-2xl border border-t-4 border-slate-200 bg-white shadow-sm ${tier.border}`}>
+      <div className={`grid ${hasSubjects ? '@2xl:grid-cols-[minmax(0,1fr)_minmax(14rem,0.65fr)]' : ''}`}>
+        <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-4 p-4 sm:p-5">
+          <div className="min-w-0 basis-28 grow space-y-3">
+            <div>
+              <h3 className="text-xl font-bold text-slate-950">{exam.examName || 'Exam'}</h3>
+              <p className="mt-1 text-sm text-slate-600"><span className="font-medium">Session:</span> {exam.sessionLabel || 'Other'}</p>
+              {dateLabel && (
+                <p className="mt-1 flex items-center gap-1.5 text-sm text-slate-600">
+                  <Calendar size={14} aria-hidden="true" className="shrink-0" />
+                  <span><span className="font-medium">Date:</span> {dateLabel}</span>
+                </p>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
               <StatPill label="Total" value={exam.totalMarks ?? 0} />
               <StatPill label="Obtained" value={exam.obtainedMarks ?? 0} highlight={tier.text} />
-              {exam.rank && <StatPill label="Rank" value={`#${exam.rank}${exam.classSize ? `/${exam.classSize}` : ''}`} highlight="text-indigo-600" />}
-              {exam.percentile != null && <StatPill label="Percentile" value={`${exam.percentile}%ile`} highlight={exam.percentile >= 75 ? 'text-emerald-600' : 'text-amber-600'} />}
-              {exam.delta != null && (
-                <span className={`inline-flex items-center gap-0.5 text-xs font-semibold px-2 py-1 rounded-full
-                  ${exam.delta > 0 ? 'bg-emerald-50 text-emerald-700' : exam.delta < 0 ? 'bg-rose-50 text-rose-600' : 'bg-gray-50 text-gray-500'}`}>
-                  {exam.delta > 0 ? <TrendingUp size={11} /> : exam.delta < 0 ? <TrendingDown size={11} /> : null}
-                  {exam.delta > 0 ? `+${exam.delta}%` : `${exam.delta}%`} vs prev
-                </span>
-              )}
               {exam.status && (
-                <span
-                  className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-full ${
-                    String(exam.status).toLowerCase() === 'pass' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'
-                  }`}
-                >
-                  {String(exam.status).toLowerCase() === 'pass' ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold capitalize ${passed ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'}`}>
+                  {passed ? <CheckCircle2 size={13} aria-hidden="true" /> : <XCircle size={13} aria-hidden="true" />}
                   {exam.status}
                 </span>
               )}
             </div>
-
             {exam.remarks && (
-              <div className="w-auto mt-3 p-3 rounded-xl border-l-4 bg-amber-50 border-amber-400">
-                <p className="text-xs font-semibold mb-0.5 text-amber-900">Result</p>
-                <p className="text-xs leading-relaxed text-amber-800">{exam.remarks}</p>
-              </div>
-            )}
-
-            <div className="flex flex-wrap gap-2 mt-3">
-              {showDownload && (
-                <button
-                  type="button"
-                  onClick={onDownload}
-                  disabled={downloadingReportCard}
-                  className="flex items-center gap-1.5 text-xs font-semibold text-white bg-linear-to-r from-indigo-500 to-purple-600 rounded-full px-3.5 py-1.5 hover:opacity-90 transition-opacity disabled:opacity-60 shadow-sm shadow-indigo-200"
-                >
-                  <Download size={12} />
-                  {downloadingReportCard ? 'Downloading...' : 'Download Grade Card'}
-                </button>
-              )}
-              <button
-                onClick={() => setShowFeedback((v) => !v)}
-                className="flex items-center gap-1.5 text-xs font-semibold text-indigo-600 bg-indigo-50 border border-indigo-100 rounded-full px-3.5 py-1.5 hover:bg-indigo-100 transition-colors"
-              >
-                <Sparkles size={12} /> AI Feedback
-              </button>
-            </div>
-          </div>
-
-          <div className="relative shrink-0 flex items-center justify-center">
-            <Ring pct={percentage} color={tier.ring} size={104} stroke={10} />
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <p className={`text-xl font-black leading-none ${tier.text}`}>
-                {percentage.toFixed(0)}<span className="text-xs font-semibold">%</span>
-              </p>
-              {exam.grade && <p className={`mt-1 text-xs font-bold ${tier.text}`}>{exam.grade}</p>}
-            </div>
-          </div>
-        </div> */}
-        <div>
-          <div className="text-center">
-            <h3 className="text-base md:text-lg font-extrabold text-gray-900 leading-snug">{exam.examName || 'Exam'}</h3>
-            <div className="mt-1 inline-flex items-center rounded-full border border-indigo-100 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700">
-              Session: {exam.sessionLabel || 'Other'}
-            </div>
-            {(exam.startDate || exam.endDate) ? (
-              <div className="flex items-center gap-1 text-xs text-gray-400 mt-1.5 justify-center">
-                <Calendar size={11} /> 
-                <span className='font-bold text-gray-500'>Date: </span>
-                {formatDate(exam.startDate) || '-'} → {formatDate(exam.endDate) || '-'}
-              </div>
-            ) : exam.date && (
-              <div className="flex items-center gap-1 text-xs text-gray-400 mt-1.5 justify-center">
-                <Calendar size={11} />
-                <span className='font-bold text-gray-500'>Date: </span>
-                {formatDate(exam.date)}
+              <div className="rounded-lg border-l-4 border-amber-400 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                <p className="text-xs font-semibold">Result</p>
+                <p className="mt-0.5">{exam.remarks}</p>
               </div>
             )}
           </div>
-          <div className='flex justify-between items-center gap-4 md:gap-0'>
-            <div>
-              <div className="flex items-center gap-2 mt-3 flex-wrap">
-                <StatPill label="Total" value={exam.totalMarks ?? 0} />
-                <StatPill label="Obtained" value={exam.obtainedMarks ?? 0} highlight={tier.text} />
-                {exam.status && (
-                  <span
-                    className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-full ${String(exam.status).toLowerCase() === 'pass' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-600'
-                      }`}
-                  >
-                    {String(exam.status).toLowerCase() === 'pass' ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
-                    {exam.status}
-                  </span>
-                )}
+          <div className="flex max-w-full flex-col items-center gap-2">
+            <div className="relative shrink-0">
+              <Ring pct={percentage} color={tier.ring} size={104} stroke={10} />
+              <div className="absolute inset-0 flex flex-col items-center justify-center">
+                <span aria-hidden="true" className={`text-xl font-bold tabular-nums ${tier.text}`}>{percentage.toFixed(0)}%</span>
+                {exam.grade && <span className={`text-sm font-semibold ${tier.text}`}><span className="sr-only">Grade </span>{exam.grade}</span>}
               </div>
-              {exam.remarks && (
-                <div className="w-auto mt-3 p-3 rounded-xl border-l-4 bg-amber-50 border-amber-400">
-                  <p className="text-xs font-semibold mb-0.5 text-amber-900">Result</p>
-                  <p className="text-xs leading-relaxed text-amber-800">{exam.remarks}</p>
-                </div>
-              )}
             </div>
-            <div>
-              <div className="relative shrink-0 flex items-center justify-center">
-                <Ring pct={percentage} color={tier.ring} size={104} stroke={10} />
-                <div className="absolute inset-0 flex flex-col items-center justify-center">
-                  <p className={`text-xl font-black leading-none ${tier.text}`}>
-                    {percentage.toFixed(0)}<span className="text-xs font-semibold">%</span>
-                  </p>
-                  {exam.grade && <p className={`mt-1 text-xs font-bold ${tier.text}`}>{exam.grade}</p>}
-                </div>
-              </div>
-              {showDownload && (
-              <button
-                type="button"
-                onClick={onDownload}
-                disabled={downloadingReportCard}
-                className="mt-3 flex items-center gap-1.5 text-[7px] md:text-xs font-semibold text-white bg-linear-to-r from-indigo-500 to-purple-600 rounded-full px-3.5 py-1.5 hover:opacity-90 transition-opacity disabled:opacity-60 shadow-sm shadow-indigo-200"
-              >
-                <Download size={12} />
-                {downloadingReportCard ? 'Downloading...' : 'Download Grade Card'}
+            {showDownload && (
+              <button type="button" onClick={onDownload} disabled={downloadingReportCard}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60">
+                <Download size={15} aria-hidden="true" />
+                {downloadingReportCard ? 'Downloading...' : 'Download'}
               </button>
             )}
-            </div>
           </div>
         </div>
-      </div>
 
-      {hasSubjects && (
-        <>
-          <button
-            onClick={() => setExpanded((v) => !v)}
-            className="w-full flex items-center justify-between px-4 py-2.5 text-sm font-medium border-t border-gray-100 text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition-colors"
-          >
-            <span>Subject Breakdown ({exam.subjects.length})</span>
-            {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-          </button>
-
-          {expanded && (
-            <div className="divide-y divide-gray-50">
-              {exam.subjects.map((subject, idx) => {
-                const subjMax = toNumber(subject.maxMarks, 0);
-                const subjMarks = toNumber(subject.marks, 0);
-                const subjPct = subjMax > 0 ? Math.min(100, (subjMarks / subjMax) * 100) : 0;
-                const subjTier = scoreTier(subjPct);
-                const avatarColor = AVATAR_COLORS[idx % AVATAR_COLORS.length];
-                return (
-                  <div key={`${subject.name}-${idx}`} className="px-4 py-3 flex items-center gap-3">
-                    <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white text-sm font-bold ${avatarColor}`}>
-                      {(subject.name || 'S').trim().charAt(0).toUpperCase()}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-sm font-medium text-gray-800 truncate">{subject.name || 'Subject'}</p>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-sm font-semibold text-gray-700">
-                            {subjMarks}
-                            {subjMax ? `/${subjMax}` : ''}
-                          </span>
-                          {subject.grade && (
-                            <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-semibold ${gradeColor(subject.grade)}`}>
-                              {subject.grade}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                      <div
-                        className="mt-1.5 h-1.5 w-full rounded-full bg-gray-100 overflow-hidden"
-                        role="progressbar"
-                        aria-valuenow={Math.round(subjPct)}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-label={`${subject.name || 'Subject'} score`}
-                      >
-                        <div className={`h-full rounded-full ${subjTier.bar}`} style={{ width: `${subjPct}%` }} />
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
+        {hasSubjects && (
+          <section className="min-w-0 border-t border-slate-200 bg-slate-50/70 p-4 sm:p-5 @2xl:border-t-0 @2xl:border-l">
+            <h4 className="text-sm font-semibold text-slate-900">Subject Breakdown ({exam.subjects.length})</h4>
+            <div className="mt-3 overflow-hidden rounded-xl border border-slate-200 bg-white">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-100 text-xs text-slate-600">
+                  <tr>
+                    <th scope="col" className="px-3 py-2">Subject</th>
+                    <th scope="col" className="px-3 py-2 text-right">Marks</th>
+                    <th scope="col" className="px-3 py-2 text-right">Grade</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {exam.subjects.map((subject, idx) => {
+                    const max = toNumber(subject.maxMarks, 0);
+                    const marks = toNumber(subject.marks, 0);
+                    return (
+                      <tr key={`${subject.name}-${idx}`}>
+                        <th scope="row" className="break-words px-3 py-3 font-medium text-slate-800">{subject.name || 'Subject'}</th>
+                        <td className="whitespace-nowrap px-3 py-3 text-right font-semibold tabular-nums text-slate-700">
+                          {marks}{max ? `/${max}` : ''}
+                        </td>
+                        <td className="px-3 py-3 text-right">
+                          {subject.grade ? (
+                            <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${gradeColor(subject.grade)}`}>{subject.grade}</span>
+                          ) : '—'}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-          )}
-        </>
-      )}
-
-      <AnimatePresence>
-        {showFeedback && (
-          <Motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: 'auto', opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.25 }}
-            className="overflow-hidden border-t border-gray-100"
-          >
-            <PostExamFeedbackView
-              subject={exam.subject || exam.examName || ''}
-              marksScored={exam.obtainedMarks}
-              totalMarks={exam.totalMarks}
-              examTitle={exam.examName}
-              onClose={() => setShowFeedback(false)}
-            />
-          </Motion.div>
+          </section>
         )}
-      </AnimatePresence>
-    </div>
+      </div>
+    </article>
   );
 };
 
@@ -1138,10 +1100,10 @@ const StatPill = ({ label, value, highlight }) => (
 );
 
 const gradeColor = (grade = '') => {
-  if (String(grade).startsWith('A')) return 'bg-green-100 text-green-700';
-  if (String(grade).startsWith('B')) return 'bg-blue-100 text-blue-700';
-  if (String(grade).startsWith('C')) return 'bg-yellow-100 text-yellow-700';
-  return 'bg-gray-100 text-gray-700';
+  if (String(grade).startsWith('A')) return 'bg-green-600 text-white';
+  if (String(grade).startsWith('B')) return 'bg-blue-500 text-white';
+  if (String(grade).startsWith('C')) return 'bg-yellow-500 text-white';
+  return 'bg-gray-500 text-white';
 };
 
 export default ResultsView;

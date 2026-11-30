@@ -34,6 +34,7 @@ module.exports = function registerRoutes(app, { generalApiLimiter, authApiLimite
   // ── Auth ────────────────────────────────────────────────────────────────────
   app.use('/api/admin/auth', authApiLimiter, adminActionLogger, require('./adminRoutes'));
   app.use('/api/admin/feedback', generalApiLimiter, adminActionLogger, require('./adminFeedbackRoutes'));
+  app.use('/api/admin/team', writeHeavyApiLimiter, adminActionLogger, require('./adminTeamRoutes'));
   app.use('/api/teacher/auth', requireOrganizationDomain, authApiLimiter, require('./teacherRoute'));
   app.use('/api/staff/auth', requireOrganizationDomain, authApiLimiter, require('./staffRoutes'));
   app.use('/api/student/auth', requireOrganizationDomain, authApiLimiter, require('./studentRoute'));
@@ -61,7 +62,9 @@ module.exports = function registerRoutes(app, { generalApiLimiter, authApiLimite
   app.use('/api/attendance', require('./attendanceRoutes'));
   app.use('/api/academic', writeHeavyApiLimiter, require('./academicRoutes'));
   app.use('/api/subject', require('./subjectRoute'));
+  app.use('/api/exam-attendance', require('./examAttendanceRoutes'));
   app.use('/api/exam', require('./examRoute'));
+  app.use('/api/parent/results', requireOrganizationDomain, require('./parentResultsRoutes'));
   app.use('/api/assignment', require('./assignmentRoute'));
   app.use('/api/behaviour', require('./behaviourRoute'));
   app.use('/api/progress', require('./progressRoute'));
@@ -75,6 +78,10 @@ module.exports = function registerRoutes(app, { generalApiLimiter, authApiLimite
   app.use('/api/teacher-allocations', writeHeavyApiLimiter, require('./teacherAllocationRoutes'));
   app.use('/api/teacher-analytics', requireOrganizationDomain, writeHeavyApiLimiter, require('./teacherAnalyticsRoutes'));
   app.use('/api/excuse-letters', require('./excuseLetterRoutes'));
+  // Admissions: admin notifications + a public (no-login) apply page per school.
+  // The public endpoints sit under the strict per-IP limiter to slow form spam.
+  app.use('/api/admissions/public', authApiLimiter);
+  app.use('/api/admissions', writeHeavyApiLimiter, require('./admissionRoutes'));
   app.use('/api/meeting', require('./meetingRoute'));
 
   // ── Student portal ───────────────────────────────────────────────────────────

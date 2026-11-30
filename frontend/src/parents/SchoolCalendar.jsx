@@ -11,9 +11,9 @@ import useParentChildren from './useParentChildren';
 // month view plus an "upcoming" list. Data comes from the existing parent
 // endpoints (holidays, exam schedule, meetings) — nothing new to maintain.
 const KINDS = {
-  holiday: { label: 'Holiday', short: 'Holiday', dot: 'bg-rose-500', chip: 'bg-rose-50 text-rose-600' },
-  exam: { label: 'Exam', short: 'Exam', dot: 'bg-blue-600', chip: 'bg-blue-50 text-blue-600' },
-  ptm: { label: 'PTM / Meeting', short: 'PTM', dot: 'bg-emerald-500', chip: 'bg-emerald-50 text-emerald-600' },
+  holiday: { label: 'Holiday', short: 'Holiday', dot: 'bg-red-500', chip: 'bg-red-700' },
+  exam: { label: 'Exam', short: 'Exam', dot: 'bg-blue-600', chip: 'bg-blue-700' },
+  ptm: { label: 'PTM / Meeting', short: 'PTM', dot: 'bg-emerald-500', chip: 'bg-emerald-700' },
 };
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const UPCOMING_LIMIT = 12;
@@ -88,6 +88,7 @@ const SchoolCalendar = () => {
   const [cursor, setCursor] = useState(() => { const n = new Date(); return new Date(n.getFullYear(), n.getMonth(), 1); });
   const [pickedDay, setPickedDay] = useState(null);
   const [showAll, setShowAll] = useState(false);
+  const currentYear = new Date().getFullYear();
 
   const load = useCallback(async () => {
     const cached = readCalendarCache();
@@ -138,8 +139,8 @@ const SchoolCalendar = () => {
         if (!validDate(mt.meetingDate)) return;
         list.push({ date: new Date(mt.meetingDate), kind: 'ptm', title: mt.title || mt.topic || 'Parent-teacher meeting', sub: [mt.meetingTime, mt.meetingType, mt.status].filter(Boolean).join(' · ') });
       });
-    return list.sort((a, b) => a.date - b.date);
-  }, [raw, selected?.id]);
+    return list.filter((event) => event.date.getFullYear() === currentYear).sort((a, b) => a.date - b.date);
+  }, [raw, selected?.id, currentYear]);
 
   const byDay = useMemo(() => {
     const map = new Map();
@@ -167,7 +168,10 @@ const SchoolCalendar = () => {
   const pickedEvents = pickedDay ? byDay.get(pickedDay) || [] : [];
 
 
-  const shiftMonth = (by) => setCursor((c) => new Date(c.getFullYear(), c.getMonth() + by, 1));
+  const shiftMonth = (by) => {
+    setCursor((month) => new Date(currentYear, Math.max(0, Math.min(11, month.getMonth() + by)), 1));
+    setPickedDay(null);
+  };
   const goToday = () => {
     const n = new Date();
     setCursor(new Date(n.getFullYear(), n.getMonth(), 1));
@@ -201,12 +205,12 @@ const SchoolCalendar = () => {
           {/* Month grid */}
           <motion.section variants={RISE} className={`${CARD} p-3`}>
             <div className="mb-3 flex items-center justify-between">
-              <button type="button" onClick={() => shiftMonth(-1)} aria-label="Previous month" className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
+              <button type="button" onClick={() => shiftMonth(-1)} disabled={cursor.getMonth() === 0} aria-label="Previous month" className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-600 enabled:hover:bg-slate-50 disabled:opacity-40">
                 <ChevronLeft size={16} />
               </button>
               <div className="flex items-center gap-1">
                 <h2 className="text-base font-bold text-[#0b1446]">{cursor.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</h2>
-                <button type="button" onClick={() => shiftMonth(1)} aria-label="Next month" className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-50 hover:text-slate-600">
+                <button type="button" onClick={() => shiftMonth(1)} disabled={cursor.getMonth() === 11} aria-label="Next month" className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 enabled:hover:bg-slate-50 enabled:hover:text-slate-600 disabled:opacity-40">
                   <ChevronRight size={14} />
                 </button>
               </div>
@@ -230,6 +234,7 @@ const SchoolCalendar = () => {
               >
                 {monthCells.map((d, i) => {
                   const k = dayKey(d);
+                  if (d.getFullYear() !== currentYear) return <div key={k} aria-hidden="true" className="h-14 bg-slate-50" />;
                   const inMonth = d.getMonth() === cursor.getMonth();
                   const evs = byDay.get(k) || [];
                   const kinds = [...new Set(evs.map((e) => e.kind))];
@@ -274,7 +279,7 @@ const SchoolCalendar = () => {
                 <p className="text-sm font-semibold text-slate-700">{new Date(pickedDay).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
                 {pickedEvents.map((ev, i) => (
                   <div key={i} className="flex items-start gap-2 text-sm">
-                    <span className={`mt-0.5 rounded-md px-2 py-0.5 text-[10px] font-semibold ${KINDS[ev.kind].chip}`}>{KINDS[ev.kind].label}</span>
+                    <span className={`mt-0.5 shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold text-white ${KINDS[ev.kind].chip}`}>{KINDS[ev.kind].label}</span>
                     <div><p className="font-medium text-slate-800">{ev.title}</p>{ev.sub ? <p className="text-xs text-slate-500">{ev.sub}</p> : null}</div>
                   </div>
                 ))}
@@ -305,18 +310,17 @@ const SchoolCalendar = () => {
                     whileHover={{ x: 2 }}
                     whileTap={{ scale: 0.99 }}
                     onClick={() => openEvent(ev)}
-                    className="group flex w-full items-center gap-3 rounded-lg border border-slate-100 bg-white p-1.5 pr-3 text-left transition hover:border-blue-200 hover:bg-blue-50/30"
+                    className="flex w-full items-center gap-3 rounded-lg border border-slate-100 bg-white p-1.5 pr-3 text-left transition hover:border-blue-200 hover:bg-blue-50/30"
                   >
-                    <div className="w-11 shrink-0 rounded-md bg-slate-50 py-1 text-center">
-                      <p className="text-[10px] text-slate-500">{ev.date.toLocaleDateString('en-GB', { month: 'short' })}</p>
-                      <p className="text-base font-bold leading-tight text-[#0b1446]">{ev.date.getDate()}</p>
+                    <div className="w-11 shrink-0 overflow-hidden rounded-md border border-violet-200 bg-white text-center">
+                      <p className={`py-0.5 text-[10px] text-white ${ev.kind === 'holiday' ? KINDS.holiday.chip : 'bg-violet-700'}`}>{ev.date.toLocaleDateString('en-GB', { month: 'short' })}</p>
+                      <p className="py-0.5 text-base font-bold leading-tight text-black">{ev.date.getDate()}</p>
                     </div>
-                    <span className={`w-[68px] shrink-0 rounded-md py-1 text-center text-[11px] font-semibold ${KINDS[ev.kind].chip}`}>{KINDS[ev.kind].short}</span>
+                    <span className={`w-[68px] shrink-0 rounded-full py-1 text-center text-[11px] font-semibold text-white ${KINDS[ev.kind].chip}`}>{KINDS[ev.kind].short}</span>
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-semibold text-[#0b1446]">{ev.title}</p>
                       {ev.sub ? <p className="truncate text-[11px] text-slate-500">{ev.sub}</p> : null}
                     </div>
-                    <ChevronRight size={16} className="shrink-0 text-slate-500 group-hover:text-blue-600" />
                   </motion.button>
                 </motion.li>
               ))}
