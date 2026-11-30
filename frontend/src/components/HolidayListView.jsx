@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { jsPDF } from 'jspdf';
 import { ArrowRight, CalendarDays, ChevronLeft, ChevronRight, Download, Loader2 } from 'lucide-react';
 import { useStudentDashboard } from './StudentDashboardContext';
-import { fetchCachedJson } from '../utils/studentApiCache';
+import { fetchCachedJson, peekCachedJson } from '../utils/studentApiCache';
 
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '');
 const STUDENT_HOLIDAYS_ENDPOINT = `${API_BASE}/api/holidays/student`;
@@ -96,7 +96,6 @@ const TABS = [
   ['Overview', '🗓️'],
   ['Holidays', '🏖️'],
   ['Events', '⭐'],
-  ['Calendar', '📅'],
 ];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const PANEL = 'rounded-2xl border border-indigo-100 bg-white/75 p-3 shadow-sm shadow-indigo-100/70 sm:p-4';
@@ -110,12 +109,13 @@ const EventRows = ({ entries, emptyMessage }) => entries.length ? (
   <ul className="space-y-2">
     {entries.map(({ key, name, start, end, type }) => {
       const date = calendarDate(start);
-      const tone = type === 'Holiday' ? 'bg-rose-100 text-rose-800' : 'bg-violet-100 text-violet-800';
+      const tone = type === 'Holiday' ? 'bg-red-700 text-white' : 'bg-violet-700 text-white';
       return (
         <li key={key} className="flex items-center gap-3 rounded-xl border border-indigo-50 bg-white p-2.5 shadow-sm shadow-indigo-100/50">
-          <div className={`flex w-13 shrink-0 flex-col items-center rounded-xl px-2 py-1.5 font-bold leading-tight ${tone}`}>
-            <span className="text-xs">{date.toLocaleDateString(undefined, { month: 'short' })}</span>
-            <span className="text-xl">{date.getDate()}</span>
+          {/* Calendar-page tile: coloured month band, white date */}
+          <div className="w-13 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-white text-center shadow-sm">
+            <span className={`block py-0.5 text-[11px] font-bold uppercase tracking-wide ${tone}`}>{date.toLocaleDateString(undefined, { month: 'short' })}</span>
+            <span className="block py-1 text-xl font-bold leading-none text-slate-900">{date.getDate()}</span>
           </div>
           <div className="min-w-0 flex-1">
             <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-bold">
@@ -124,7 +124,6 @@ const EventRows = ({ entries, emptyMessage }) => entries.length ? (
             </p>
             <p className="mt-0.5 text-xs text-slate-600">{formatDateRange(start, end)}</p>
           </div>
-          <span className="hidden shrink-0 text-2xl sm:block" aria-hidden="true">{type === 'Holiday' ? '🎉' : '📋'}</span>
         </li>
       );
     })}
@@ -139,11 +138,11 @@ const MonthCalendar = ({ month, setMonth, entries, today }) => {
   return (
     <section className={PANEL} aria-label="Monthly calendar">
       <div className="mb-3 flex items-center justify-between gap-2">
-        <button type="button" aria-label="Previous month" onClick={() => setMonth(new Date(year, monthIndex - 1, 1))} className="rounded-lg p-1.5 text-violet-700 hover:bg-violet-50"><ChevronLeft size={20} /></button>
+        <button type="button" aria-label="Previous month" disabled={monthIndex === 0} onClick={() => setMonth(new Date(year, monthIndex - 1, 1))} className="rounded-lg p-1.5 text-violet-700 hover:bg-violet-50 disabled:opacity-30 disabled:hover:bg-transparent"><ChevronLeft size={20} /></button>
         <h2 className="text-center text-lg font-extrabold sm:text-xl" aria-live="polite">{month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</h2>
-        <button type="button" aria-label="Next month" onClick={() => setMonth(new Date(year, monthIndex + 1, 1))} className="rounded-lg p-1.5 text-violet-700 hover:bg-violet-50"><ChevronRight size={20} /></button>
+        <button type="button" aria-label="Next month" disabled={monthIndex === 11} onClick={() => setMonth(new Date(year, monthIndex + 1, 1))} className="rounded-lg p-1.5 text-violet-700 hover:bg-violet-50 disabled:opacity-30 disabled:hover:bg-transparent"><ChevronRight size={20} /></button>
       </div>
-      <div className="grid grid-cols-7 justify-items-center gap-y-1.5 text-sm">
+      <div className="grid grid-cols-7 justify-items-center gap-y-1 text-sm">
         {WEEKDAYS.map((day) => <span key={day} className={day === 'Sun' ? 'font-semibold text-red-600' : 'font-semibold'}>{day}</span>)}
         {Array.from({ length: startOffset }, (_, index) => <span key={`blank-${index}`} />)}
         {Array.from({ length: dayCount }, (_, index) => {
@@ -170,14 +169,16 @@ const MonthCalendar = ({ month, setMonth, entries, today }) => {
 
 const HolidayListView = () => {
   const { profile } = useStudentDashboard();
-  const [holidays, setHolidays] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const cachedHolidays = peekCachedJson(STUDENT_HOLIDAYS_ENDPOINT)?.data;
+  const cachedExams = peekCachedJson(STUDENT_EXAMS_ENDPOINT)?.data;
+  const [holidays, setHolidays] = useState(() => (Array.isArray(cachedHolidays) ? cachedHolidays : []));
+  const [loading, setLoading] = useState(() => !Array.isArray(cachedHolidays));
   const [error, setError] = useState('');
   const [downloading, setDownloading] = useState(false);
   const [activeTab, setActiveTab] = useState('Overview');
   const [month, setMonth] = useState(() => new Date());
-  const [exams, setExams] = useState([]);
-  const [examsLoading, setExamsLoading] = useState(true);
+  const [exams, setExams] = useState(() => (Array.isArray(cachedExams) ? cachedExams : []));
+  const [examsLoading, setExamsLoading] = useState(() => !Array.isArray(cachedExams));
   const [examsError, setExamsError] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
 
@@ -188,20 +189,21 @@ const HolidayListView = () => {
   });
 
   const today = dayTime(new Date());
+  const currentYear = new Date().getFullYear();
   const holidayEntries = sortedHolidays.map((item) => ({
     key: 'holiday-' + item._id,
     name: item.name,
     start: item.startDate || item.date,
     end: item.endDate || item.startDate || item.date,
     type: 'Holiday',
-  }));
+  })).filter((entry) => overlapsYear(entry.start, entry.end, currentYear));
   const examEntries = exams.filter((exam) => ['published', 'completed'].includes(String(exam.status).toLowerCase())).map((exam) => ({
     key: 'exam-' + exam._id,
     name: exam.name || exam.title || 'Exam',
     start: exam.startDate,
     end: exam.endDate || exam.startDate,
     type: 'Exam',
-  })).filter((exam) => Number.isFinite(dayTime(exam.start)));
+  })).filter((exam) => Number.isFinite(dayTime(exam.start)) && overlapsYear(exam.start, exam.end, currentYear));
   const calendarEntries = [...holidayEntries, ...examEntries].sort((a, b) => toSortableDate(a.start) - toSortableDate(b.start));
   const upcoming = calendarEntries.filter((entry) => dayTime(entry.end) >= today);
   const activeHolidays = holidayEntries.filter((entry) => dayTime(entry.end) >= today);
@@ -209,7 +211,7 @@ const HolidayListView = () => {
 
   useEffect(() => {
     const load = async () => {
-      setLoading(true);
+      if (!peekCachedJson(STUDENT_HOLIDAYS_ENDPOINT)) setLoading(true);
       setError('');
       try {
         const token = localStorage.getItem('token');
@@ -240,7 +242,7 @@ const HolidayListView = () => {
       setExamsLoading(false);
       return;
     }
-    fetchCachedJson(STUDENT_EXAMS_ENDPOINT)
+    fetchCachedJson(STUDENT_EXAMS_ENDPOINT, { ttlMs: STUDENT_HOLIDAYS_CACHE_TTL_MS })
       .then(({ data }) => setExams(Array.isArray(data) ? data : []))
       .catch(() => setExamsError('Unable to load the exam schedule.'))
       .finally(() => setExamsLoading(false));
@@ -399,8 +401,8 @@ const HolidayListView = () => {
   const actionClass = 'inline-flex shrink-0 items-center gap-1 text-xs font-bold text-violet-700 hover:text-violet-900 sm:text-sm';
 
   return (
-    <main aria-label="School holidays" className="mx-auto w-full max-w-6xl space-y-4 bg-linear-to-b from-white to-indigo-50/50 p-3 text-slate-950 sm:p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
+    <main aria-label="School holidays" className="mx-auto flex h-full min-h-0 w-full max-w-6xl flex-1 flex-col gap-3 overflow-hidden p-3 text-slate-950 sm:p-4">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5">
         <nav aria-label="Holiday views" className="flex flex-wrap gap-1.5">
           {TABS.map(([tab, icon]) => (
             <button
@@ -410,7 +412,7 @@ const HolidayListView = () => {
               onClick={() => setActiveTab(tab)}
               className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-2 text-xs font-bold shadow-sm shadow-indigo-100 sm:text-sm ${activeTab === tab ? 'border-violet-700 bg-linear-to-r from-violet-700 to-indigo-600 text-white' : 'border-indigo-50 bg-white hover:bg-indigo-50'}`}
             >
-              <span aria-hidden="true">{icon}</span>{tab}
+              {tab}
             </button>
           ))}
         </nav>
@@ -433,12 +435,12 @@ const HolidayListView = () => {
       )}
 
       {activeTab === 'Overview' && (
-        <>
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-1 custom-scrollbar">
           <div className="grid items-start gap-3 lg:grid-cols-[0.9fr_1.15fr]">
             {calendar}
             <section className={PANEL}>
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-lg font-extrabold sm:text-xl"><span aria-hidden="true" className="mr-2">📣</span>Upcoming Events &amp; Holidays</h2>
+                <h2 className="text-lg font-extrabold sm:text-xl"><span aria-hidden="true" className="mr-2"></span>Upcoming Events &amp; Holidays</h2>
                 <button type="button" onClick={() => setActiveTab('Events')} className={actionClass}>View All <ArrowRight size={15} /></button>
               </div>
               <EventRows entries={upcoming.slice(0, 3)} emptyMessage={loading || examsLoading ? '' : 'No upcoming events or holidays.'} />
@@ -448,24 +450,27 @@ const HolidayListView = () => {
             <section className={PANEL}>
               <div className="flex items-center justify-between gap-2 rounded-xl bg-linear-to-br from-rose-50 to-pink-100 p-3">
                 <div className="min-w-0">
-                  <h2 className="text-lg font-extrabold"><span aria-hidden="true" className="mr-2">🏖️</span>Next Holiday</h2>
+                  <h2 className="text-lg font-extrabold">Next Holiday</h2>
                   {nextHoliday ? (
                     <>
                       <p className="mt-2 text-xl font-extrabold">{nextHoliday.name}</p>
                       <p className="mt-1 flex items-center gap-1.5 text-xs font-medium"><CalendarDays size={15} className="shrink-0 text-rose-700" />{formatDateRange(nextHoliday.start, nextHoliday.end)}</p>
-                      <span className="mt-2 inline-flex rounded-full bg-rose-200 px-2.5 py-1 text-xs font-bold text-rose-900">School Closed</span>
+                      <span className="mt-2 inline-flex rounded-full bg-rose-200 px-2.5 py-1 text-xs font-bold text-rose-900 sm:hidden">School Closed</span>
                     </>
                   ) : <p className="mt-2 text-sm text-slate-600">{loading ? 'Loading holidays…' : 'No upcoming holidays.'}</p>}
                 </div>
-                {nextHoliday && <div aria-hidden="true" className="hidden shrink-0 rotate-6 overflow-hidden rounded-xl bg-white text-center shadow-md shadow-rose-200 sm:block">
-                  <div className="bg-rose-500 px-4 py-0.5 text-xs font-bold uppercase text-white">{calendarDate(nextHoliday.start).toLocaleDateString(undefined, { month: 'short' })}</div>
-                  <div className="px-4 py-1 text-3xl font-black">{calendarDate(nextHoliday.start).getDate()}</div>
+                {nextHoliday && <div className="hidden shrink-0 flex-col items-center gap-2 sm:flex">
+                  <div aria-hidden="true" className="rotate-6 overflow-hidden rounded-xl bg-white text-center shadow-md shadow-rose-200">
+                    <div className="bg-rose-500 px-4 py-0.5 text-xs font-bold uppercase text-white">{calendarDate(nextHoliday.start).toLocaleDateString(undefined, { month: 'short' })}</div>
+                    <div className="px-4 py-1 text-3xl font-black">{calendarDate(nextHoliday.start).getDate()}</div>
+                  </div>
+                  <span className="inline-flex whitespace-nowrap rounded-full bg-rose-200 px-2.5 py-1 text-xs font-bold text-rose-900">School Closed</span>
                 </div>}
               </div>
             </section>
             <section className={PANEL}>
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-lg font-extrabold sm:text-xl"><span aria-hidden="true" className="mr-2">🌴</span>Holidays at a Glance</h2>
+                <h2 className="text-lg font-extrabold sm:text-xl">Holidays at a Glance</h2>
                 <button type="button" onClick={() => setActiveTab('Holidays')} className={actionClass}>View Full List <ArrowRight size={15} /></button>
               </div>
               <dl className="grid grid-cols-3 gap-2">
@@ -474,35 +479,38 @@ const HolidayListView = () => {
                   ['Upcoming & Ongoing', activeHolidays.length, '🎉', 'bg-rose-50'],
                   ['Past Holidays', holidayEntries.length - activeHolidays.length, '📅', 'bg-blue-50'],
                 ].map(([label, count, icon, tone]) => (
-                  <div key={label} className={`rounded-xl p-2.5 sm:p-3 ${tone}`}>
-                    <dt className="flex flex-wrap items-center gap-x-1 text-xs font-semibold"><span aria-hidden="true">{icon}</span>{label}</dt>
+                  <div key={label} className={`rounded-xl p-2.5 text-center sm:p-3 ${tone}`}>
+                    <dt className="flex flex-wrap items-center justify-center gap-x-1 text-xs font-semibold">{label}</dt>
                     <dd className="mt-0.5 text-xl font-black sm:text-2xl">{loading || error ? '—' : count}</dd>
                   </div>
                 ))}
               </dl>
             </section>
           </div>
-        </>
+        </div>
       )}
 
       {activeTab === 'Holidays' && (
-        <section className={`max-w-2xl ${PANEL}`}>
-          <h2 className="mb-2 text-lg font-extrabold">Holidays</h2>
-          <div className="mb-3 flex flex-wrap gap-1.5">
+        <section className={`flex min-h-0 w-full flex-1 flex-col ${PANEL}`}>
+          <h2 className="mb-2 shrink-0 text-lg font-extrabold">Holidays {currentYear}</h2>
+          <div className="mb-3 flex shrink-0 flex-wrap gap-1.5">
             {['all', 'Upcoming', 'Ongoing', 'Past'].map((status) => (
               <button key={status} type="button" aria-pressed={statusFilter === status} onClick={() => setStatusFilter(status)} className={`rounded-full px-3 py-1 text-xs font-semibold ${statusFilter === status ? 'bg-violet-700 text-white' : 'bg-violet-50 text-violet-800 hover:bg-violet-100'}`}>{status === 'all' ? 'All' : status}</button>
             ))}
           </div>
-          {!loading && !error && <EventRows entries={holidayEntries.filter((entry) => statusFilter === 'all' || getHolidayStatus(entry.start, entry.end) === statusFilter)} emptyMessage="No holidays in this view." />}
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 custom-scrollbar">
+            {!loading && !error && <EventRows entries={holidayEntries.filter((entry) => statusFilter === 'all' || getHolidayStatus(entry.start, entry.end) === statusFilter)} emptyMessage="No holidays in this view." />}
+          </div>
         </section>
       )}
       {activeTab === 'Events' && (
-        <section className={`max-w-2xl ${PANEL}`}>
-          <h2 className="mb-3 text-lg font-extrabold">Upcoming Events &amp; Holidays</h2>
-          {!loading && !examsLoading && <EventRows entries={upcoming} emptyMessage="No upcoming events or holidays." />}
+        <section className={`flex min-h-0 w-full flex-1 flex-col ${PANEL}`}>
+          <h2 className="mb-3 shrink-0 text-lg font-extrabold">Upcoming Events &amp; Holidays</h2>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1 custom-scrollbar">
+            {!loading && !examsLoading && <EventRows entries={upcoming} emptyMessage="No upcoming events or holidays." />}
+          </div>
         </section>
       )}
-      {activeTab === 'Calendar' && <div className="max-w-lg">{calendar}</div>}
     </main>
   );
 };

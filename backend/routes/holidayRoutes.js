@@ -250,7 +250,7 @@ router.get('/teacher', authTeacher, holidayCache.cache, async (req, res) => {
   }
 });
 
-router.get('/student', authStudent, async (req, res) => {
+router.get('/student', authStudent, holidayCache.cache, async (req, res) => {
   try {
     logStudentPortalEvent(req, {
       feature: 'holidays',

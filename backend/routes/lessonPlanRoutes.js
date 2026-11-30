@@ -1803,6 +1803,15 @@ router.get('/student/status', authStudent, studentSyllabusCache.cache, async (re
         unitTitle: String(first?.unitTitle || '').trim(),
         lessonTitle: String(first?.title || plan?.title || '').trim(),
         planCreatedAt: plan?.createdAt || null,
+        // Chapters in this plan (e.g. "Computer Basics") with their topics
+        // (e.g. "Introduction to Computers"), in the teacher's order.
+        plannerChapters: (Array.isArray(plan?.plannerContent?.chapters) ? plan.plannerContent.chapters : [])
+          .map((ch) => ({
+            title: String(ch?.title || '').trim(),
+            unitNumber: Number(ch?.unitNumber) > 0 ? Math.floor(Number(ch.unitNumber)) : null,
+            topics: (Array.isArray(ch?.topics) ? ch.topics : []).map((t) => String(t?.title || '').trim()).filter(Boolean),
+          }))
+          .filter((ch) => ch.title),
       };
     };
     const statusKeySet = new Set(

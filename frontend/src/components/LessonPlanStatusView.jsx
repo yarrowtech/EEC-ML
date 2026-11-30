@@ -158,21 +158,36 @@ const LessonPlanStatusView = () => {
       if (t > new Date(prev.lastDate).getTime()) next.lastDate = item.date;
       lessons.set(key, next);
     });
+    // Chapter = the lesson plan's chapter (e.g. "Computer Basics"); its topics
+    // (e.g. "Introduction to Computers") are listed inside it with the plan's progress.
     const chapters = new Map();
     lessons.forEach((lesson) => {
-      const key = lesson.unitNumber ? `n:${lesson.unitNumber}` : lesson.unitTitle ? `t:${lesson.unitTitle.toLowerCase()}` : `l:${lesson.lessonPlanId || lesson._id}`;
-      if (!chapters.has(key)) {
-        chapters.set(key, {
-          key,
-          number: lesson.unitNumber || null,
-          title: lesson.unitTitle || (lesson.unitNumber ? '' : (lesson.lessonTitle || lesson.title || 'Lesson')),
-          lessons: [],
+      const planChapters = Array.isArray(lesson.plannerChapters) && lesson.plannerChapters.length
+        ? lesson.plannerChapters
+        : [{ title: lesson.lessonTitle || lesson.title || 'Lesson', unitNumber: lesson.unitNumber || null, topics: [] }];
+      planChapters.forEach((pc) => {
+        const key = `c:${String(pc.title).trim().toLowerCase()}`;
+        if (!chapters.has(key)) chapters.set(key, { key, number: pc.unitNumber || null, title: pc.title, lessons: [] });
+        const ch = chapters.get(key);
+        if (!ch.number && pc.unitNumber) ch.number = pc.unitNumber;
+        const topics = pc.topics && pc.topics.length ? pc.topics : [];
+        if (!topics.length) {
+          ch.lessons.push({ ...lesson, key: `${lesson.lessonPlanId || lesson._id}`, lessonTitle: lesson.title || pc.title });
+        }
+        topics.forEach((topic) => {
+          const tKey = `${key}::${topic.toLowerCase()}`;
+          const existing = ch.lessons.find((l) => l.key === tKey);
+          if (existing) {
+            if ((lesson.completionPercent || 0) > (existing.completionPercent || 0)) Object.assign(existing, { ...lesson, key: tKey, lessonTitle: topic });
+            return;
+          }
+          ch.lessons.push({ ...lesson, key: tKey, lessonTitle: topic });
         });
-      }
-      chapters.get(key).lessons.push(lesson);
+      });
     });
     const byStart = (a, b) => new Date(a.firstDate || 0) - new Date(b.firstDate || 0);
     const list = Array.from(chapters.values()).map((ch) => {
+      // keep the teacher's topic order (stable sort by when taught)
       ch.lessons.sort(byStart);
       ch.percent = ch.lessons.length ? Math.round(ch.lessons.reduce((n, l) => n + (l.completionPercent || 0), 0) / ch.lessons.length) : 0;
       ch.firstDate = ch.lessons[0]?.firstDate;
@@ -277,8 +292,8 @@ const LessonPlanStatusView = () => {
                         <div className="flex items-center gap-3 border-b border-slate-100 px-4 py-3">
                           <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-violet-700 text-sm font-bold text-white shadow-sm" aria-label={`Chapter ${ch.displayNumber}`}>{ch.displayNumber}</span>
                           <div className="min-w-0 flex-1">
-                            <h3 className="truncate text-sm font-bold text-slate-900">{ch.title ? `Chapter ${ch.displayNumber} · ${ch.title}` : `Chapter ${ch.displayNumber}`}</h3>
-                            <p className="text-xs text-slate-500">{ch.lessons.length} lesson{ch.lessons.length === 1 ? '' : 's'}</p>
+                            <h3 className="truncate text-sm font-bold text-slate-900">{ch.title || `Chapter ${ch.displayNumber}`}</h3>
+                            <p className="text-xs text-slate-500">Chapter {ch.displayNumber} · {ch.lessons.length} topic{ch.lessons.length === 1 ? '' : 's'}</p>
                           </div>
                           <div className="flex w-28 items-center gap-2 sm:w-40">
                             <div className="h-2 flex-1 overflow-hidden rounded-full bg-slate-100"><div className={`h-full rounded-full ${barColor(ch.percent)}`} style={{ width: `${ch.percent}%` }} /></div>
@@ -290,7 +305,7 @@ const LessonPlanStatusView = () => {
                             const c = cfg(item.status);
                             const pct = item.completionPercent || 0;
                             return (
-                              <li key={item.lessonPlanId || item._id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                              <li key={item.key || item.lessonPlanId || item._id} className="flex flex-wrap items-center gap-3 px-4 py-3">
                                 <div className="min-w-0 flex-1">
                                   <p className="truncate text-sm font-semibold text-slate-900">{ch.displayNumber}.{li + 1} {item.lessonTitle || item.title || 'Lesson'}</p>
                                   <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-slate-400">
